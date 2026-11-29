@@ -10,6 +10,7 @@ from textual.widgets import Button, TextArea
 from toad.display_path import get_display_path, visible
 from toad.screens.command_edit_modal import CommandEditModal
 from toad.screens.permissions import PermissionsScreen
+from toad.widgets.question import Question
 
 from test_ui_contract import (  # noqa: F401
     SIZES,
@@ -56,6 +57,7 @@ def test_display_path(tmp_path):
     (root / "link").symlink_to(outside)
     (root / "loop").symlink_to(root / "loop")
     (tmp_path / "alias").symlink_to(root)
+    (root / "noaccess").mkdir(0o000)
 
     for path, expected in (
         ("src/a.py", "src/a.py"),
@@ -74,7 +76,9 @@ def test_display_path(tmp_path):
     ):
         assert get_display_path(path, root) == (str(expected.resolve()), True)
     # A path that cannot be resolved is never shown as inside the project
-    assert get_display_path("a\0b", root) == ("a\\x00b", True)
+    for path in ("a\0b", "loop", "loop/a.py", "noaccess/a/b.py"):
+        assert get_display_path(path, root) == (path, True)
+    (root / "noaccess").chmod(0o700)
     assert get_display_path("a.py", tmp_path / "alias") == ("a.py", False)
     assert get_display_path("a/b.py", None) == ("a/b.py", False)
 
@@ -83,6 +87,11 @@ def test_visible_escapes_disguises():
     assert visible("a\x1b[2J\r\nb") == "a\\x1b[2J\\r\\nb"
     assert visible("gpj\u202e.exe") == "gpj\\u202e.exe"
     assert visible("a\u200bb\ufeff") == "a\\u200bb\\ufeff"
+    assert visible("a\u00adb\u034fc\U000e0041d\u00a0e") == (
+        "a\\xadb\\u034fc\\U000e0041d\\xa0e"
+    )
+    # An escape is never confused with the same literal text
+    assert visible("\u202e") != visible("\\u202e")
     assert visible("café/漢字 [b].py") == "café/漢字 [b].py"
 
 
@@ -92,6 +101,9 @@ def test_markup_in_filename_is_literal(project):
     async def check(pilot, screen) -> None:
         assert labels(screen) == [name]
         assert not screen.navigator.options[0].prompt.spans
+        title = screen.query_one("DiffView").get_title()
+        assert title.plain.startswith(name)
+        assert all(span.start >= len(name) or span.style == "$text" for span in title.spans)
 
     ask_to_write(project, [name], check)
 
@@ -122,6 +134,9 @@ def test_outside_path_is_marked(project, size):
     async def check(pilot, screen) -> None:
         assert labels(screen) == [f"{outside}\noutside project"]
         assert "outside project" in screen_text(pilot.app)
+        assert screen.query_one("DiffView").get_title().plain.endswith(
+            "outside project"
+        )
 
     ask_to_write(project, ["../outside.py"], check, size)
 
@@ -165,19 +180,85 @@ def test_selecting_a_file_shows_its_diff(project):
     ask_to_write(project, paths, check)
 
 
+@pytest.mark.parametrize("path", ["../out\u202eside.py", "src/in\x1b[2Jside.py"])
+def test_diff_beside_text_has_safe_path(project, path):
+    """Text with a diff is asked about inline, which shows paths the same way."""
+
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        request(conversation, [*TEXT_CONTENT, diff(path)], "execute")
+        question = conversation.prompt.query_one(Question)
+        await wait_for(pilot, lambda: question.query("DiffView"))
+        await pilot.pause(0.3)
+        title = question.query_one("DiffView").get_title().plain
+        assert "\\u202e" in title or "\\x1b" in title
+        assert ("outside project" in title) is path.startswith("..")
+        text = screen_text(pilot.app)
+        assert "\x1b" not in text and "\u202e" not in text
+
+    drive(make_app(project, mode=None), steps)
+
+
+@pytest.mark.parametrize("old_text", ["missing", None, "old\n"])
+def test_new_files_are_part_of_the_request(project, old_text):
+    new = diff("created.py")
+    if old_text == "missing":
+        del new["oldText"]
+    else:
+        new["oldText"] = old_text
+
+    async def steps(pilot) -> None:
+        request(pilot.app.screen.conversation, [diff("edited.py"), new], "edit")
+        await wait_for_diff(pilot)
+        screen = pilot.app.screen
+        await wait_for(pilot, lambda: screen.navigator.option_count == 2)
+        assert labels(screen) == ["edited.py", "created.py"]
+        assert "new" in screen.query("DiffView").last().code_modified
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_only_a_new_file(project):
+    new = diff("created.py")
+    del new["oldText"]
+
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        request(conversation, [*TEXT_CONTENT, new], "execute")
+        question = conversation.prompt.query_one(Question)
+        await wait_for(pilot, lambda: question.query("DiffView"))
+        request(conversation, [new], "edit")
+        await wait_for_diff(pilot)
+        assert labels(pilot.app.screen) == ["created.py"]
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_approval_instructions_are_not_dim(project):
+    async def check(pilot, screen) -> None:
+        content = screen.query_one("#instructions").visual
+        assert not any("dim" in str(span.style) for span in content.spans)
+
+    ask_to_write(project, ["a.py"], check)
+
+
 # --- Commands -----------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("size", SIZES)
 def test_install_command_and_buttons_are_visible(project, size):
-    command = "curl -fsSL https://example.test/install.sh | bash"
+    command = "curl -fsSL https://example.test/install.sh | bash && " * 3 + "last-part"
 
     async def steps(pilot) -> None:
         pilot.app.push_screen(CommandEditModal(command))
         await wait_for(pilot, lambda: isinstance(pilot.app.screen, CommandEditModal))
         await pilot.pause(0.2)
         screen = pilot.app.screen
-        assert command in screen_text(pilot.app)
+        # A long command wraps, so its end is visible before it can run
+        text = screen_text(pilot.app)
+        for part in command.split():
+            assert part in text
+        assert screen.text_area.text == command
         for widget in (screen.query_one(TextArea), *screen.query(Button)):
             assert screen.region.contains_region(widget.region)
             assert widget.opacity == 1

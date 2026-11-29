@@ -1,11 +1,16 @@
+import os.path
 from pathlib import Path
-import re
 from typing import NamedTuple
+import unicodedata
 
-# Control characters, line separators, and marks that change the direction of text
-HIDDEN_CHARACTERS = re.compile(
-    r"[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]"
-)
+ESCAPED_CATEGORIES = {"Cc", "Cf", "Cs", "Zl", "Zp", "Zs"}
+"""Controls, invisible formatting, and separators that look like a space."""
+ESCAPED_CHARACTERS = {
+    # So an escape cannot be confused with a literal backslash
+    "\\",
+    # Combining grapheme joiner, which is invisible
+    "\u034f",
+}
 
 
 def visible(text: str) -> str:
@@ -15,15 +20,19 @@ def visible(text: str) -> str:
         text: Text from an untrusted source.
 
     Returns:
-        Text that is safe to display.
+        Text that is safe to display, and different for different input.
     """
-    return HIDDEN_CHARACTERS.sub(
-        lambda match: match.group().encode("unicode_escape").decode("ascii"), text
+    return "".join(
+        character.encode("unicode_escape").decode("ascii")
+        if character in ESCAPED_CHARACTERS
+        or (character != " " and unicodedata.category(character) in ESCAPED_CATEGORIES)
+        else character
+        for character in text
     )
 
 
 class DisplayPath(NamedTuple):
-    """A path to show when asking for approval."""
+    """A path to show when asking for approval. Use `visible` to display it."""
 
     path: str
     """Path relative to the project, or the full path if it is outside."""
@@ -42,13 +51,13 @@ def get_display_path(path: str, project_path: Path | None) -> DisplayPath:
         Path to display.
     """
     if project_path is None:
-        return DisplayPath(visible(path), False)
+        return DisplayPath(path, False)
     try:
         root = project_path.resolve()
-        # Follow symlinks and "..", as the write will
-        resolved = (root / path).resolve()
+        # Follow symlinks and "..", as the write will. The file may not exist yet.
+        resolved = Path(os.path.realpath(root / path, strict=os.path.ALLOW_MISSING))
     except (OSError, RuntimeError, ValueError):
-        return DisplayPath(visible(path), True)
+        return DisplayPath(path, True)
     if resolved.is_relative_to(root):
-        return DisplayPath(visible(str(resolved.relative_to(root))), False)
-    return DisplayPath(visible(str(resolved)), True)
+        return DisplayPath(str(resolved.relative_to(root)), False)
+    return DisplayPath(str(resolved), True)

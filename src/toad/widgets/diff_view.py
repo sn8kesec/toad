@@ -2,19 +2,28 @@ from textual.content import Content
 from textual_diff_view import DiffView
 
 from toad.app import ToadApp
+from toad.display_path import visible
 
 
 class ToadDiffView(DiffView):
     """A diff with a plain path as its title."""
 
+    outside = False
+    """Is the file outside of the project?"""
+
     def get_title(self) -> Content:
         additions, removals = self.counts
-        return Content.from_markup(
+        title = Content.from_markup(
             "$path ([$text-success][b]+$additions[/b][/], [$text-error][b]-$removals[/b][/])",
-            path=self.path_modified,
+            path=visible(self.path_modified),
             additions=additions,
             removals=removals,
-        ).stylize_before("$text")
+        )
+        if self.outside:
+            title = Content.assemble(
+                title, " ", ("outside project", "bold $text-warning")
+            )
+        return title.stylize_before("$text")
 
 
 def make_diff(
@@ -24,6 +33,7 @@ def make_diff(
     code_after: str | None,
     id: str | None = None,
     classes: str | None = None,
+    outside: bool = False,
 ) -> DiffView:
     """Make a diff view widget, configured with app settings.
 
@@ -35,6 +45,7 @@ def make_diff(
         code_after: Modified code.
         id: Textual CSS ID.
         classes: Textual CSS classses.
+        outside: Is the file outside of the project?
 
     Returns:
         A diff view widget.
@@ -69,5 +80,6 @@ def make_diff(
         auto_split=auto_split,
         wrap=wrap,
     )
+    diff_view.outside = outside
 
     return diff_view

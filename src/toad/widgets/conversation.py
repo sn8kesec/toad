@@ -1214,11 +1214,11 @@ class Conversation(containers.Vertical):
                 match content:
                     case {
                         "type": "diff",
-                        "oldText": old_text,
                         "newText": new_text,
                         "path": path,
                     }:
-                        diffs.append((path, path, old_text, new_text))
+                        # The old text is optional, and missing for a new file
+                        diffs.append((path, path, content.get("oldText"), new_text))
 
             if diffs:
                 from toad.screens.permissions import PermissionsScreen
@@ -1260,7 +1260,11 @@ class Conversation(containers.Vertical):
             options,
             title or "",
             (
-                partial(ACPToolCallContent, tool_call_content)
+                partial(
+                    ACPToolCallContent,
+                    tool_call_content,
+                    project_path=Path(self.project_path),
+                )
                 if tool_call_content
                 else None
             ),
@@ -1278,11 +1282,10 @@ class Conversation(containers.Vertical):
             match content:
                 case {
                     "type": "diff",
-                    "oldText": old_text,
                     "newText": new_text,
                     "path": path,
                 }:
-                    await self.post_diff(path, old_text, new_text)
+                    await self.post_diff(path, content.get("oldText"), new_text)
 
     async def post_diff(self, path: str, before: str | None, after: str) -> None:
         """Post a diff view.

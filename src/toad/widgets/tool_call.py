@@ -301,10 +301,11 @@ class ToolCall(containers.VerticalGroup):
                 case {
                     "type": "diff",
                     "path": path,
-                    "oldText": old_text,
                     "newText": new_text,
                 }:
                     from toad.widgets.diff_view import make_diff
+
+                    old_text = content.get("oldText")
 
                     yield (diff_view := make_diff(path, path, old_text, new_text))
 

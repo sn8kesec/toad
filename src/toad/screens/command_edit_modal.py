@@ -41,7 +41,7 @@ class CommandEditModal(ToadModal[str | None]):
                 self.command,
                 language="bash",
                 highlight_cursor_line=False,
-                soft_wrap=False,
+                soft_wrap=True,
             )
             with containers.HorizontalGroup(id="button-container"):
                 yield widgets.Button("OK", variant="primary", id="ok")

@@ -16,7 +16,7 @@ from toad.answer import Answer
 from toad.widgets.question import Question
 
 from toad.app import ToadApp
-from toad.display_path import get_display_path
+from toad.display_path import get_display_path, visible
 from toad.screens.base import ToadScreen
 
 SOURCE1 = '''\
@@ -223,7 +223,7 @@ class PermissionsScreen(ToadScreen[Answer]):
             )
             yield Static(
                 Content.from_markup(
-                    "[b]Approval request[/b] [dim]$name wishes to make the following changes",
+                    "[b]Approval request[/b] $name wishes to make the following changes",
                     name=self.agent_name,
                 ),
                 id="instructions",
@@ -284,12 +284,14 @@ class PermissionsScreen(ToadScreen[Answer]):
         from toad.widgets.diff_view import make_diff
 
         path, outside = get_display_path(path2, self.project_path)
-        diff_view = make_diff(path, path, before, after, id=option_id)
+        diff_view = make_diff(
+            path, path, before, after, id=option_id, outside=outside
+        )
         await diff_view.prepare()
 
         await self.tool_container.mount(diff_view)
 
-        label = Content(path)
+        label = Content(visible(path))
         if outside:
             label = Content.assemble(
                 label, "\n", ("outside project", "bold $text-warning")
