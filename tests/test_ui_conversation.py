@@ -300,20 +300,32 @@ def test_thought_title_shows_focus_in_light_column(project):
     drive(make_app(project, mode=None, theme="textual-light"), steps)
 
 
-@pytest.mark.parametrize("width", [4, 7, 8, 9, 10, 20])
-def test_failed_label_has_priority_on_narrow_rows(project, width):
+@pytest.mark.parametrize("expanded", [False, True])
+@pytest.mark.parametrize("width", [4, 6, 7, 8, 9, 10, 20])
+def test_failed_label_has_priority_on_narrow_rows(project, width, expanded):
     async def steps(pilot) -> None:
         call = await pilot.app.screen.conversation.post(tool_call("failed"))
         await pilot.pause(0.1)
         row = call.tool_call_header_content
         style = call.visual_style
-        height = row.get_height({}, width)
-        strips = row.render_strips(
-            width, height, style, RenderOptions(lambda _: style, {})
+        rules = (
+            {"text_wrap": "wrap", "text_overflow": "fold"}
+            if expanded
+            else {"text_wrap": "nowrap", "text_overflow": "ellipsis"}
         )
-        assert strips and all(strip.cell_length == width for strip in strips)
-        if width >= 7:
+        height = row.get_height(rules, width)
+        options = RenderOptions(lambda _: style, rules)
+        strips = row.render_strips(width, height, style, options)
+        assert len(strips) == height
+        assert all(strip.cell_length == width for strip in strips)
+        if width >= 6:
             assert "failed" in strips[0].text
+        if expanded:
+            shown = "".join("".join(strip.text for strip in strips).split())
+            assert "".join(call.tool_call["title"].split()) in shown.replace(
+                "failed", ""
+            )
+        assert row.render_strips(width, 0, style, options) == []
 
     drive(make_app(project, mode=None), steps)
 

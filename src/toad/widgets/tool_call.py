@@ -1,4 +1,5 @@
 import re  # re2 doesn't have MULTILINE
+from dataclasses import replace
 from typing import Iterable
 from rich.text import Text
 
@@ -60,6 +61,10 @@ class StatusRow(Visual):
     def plain(self) -> str:
         return f"{self.title.plain} {self.status.plain}".rstrip()
 
+    def _is_narrow(self, width: int) -> bool:
+        """Is there no room for a title beside the status?"""
+        return bool(self.status) and width <= self.status.cell_length + 1
+
     def _title_width(self, width: int) -> int:
         if not self.status:
             return width
@@ -69,9 +74,18 @@ class StatusRow(Visual):
         self, width: int, height: int | None, style: Style, options: RenderOptions
     ) -> list[Strip]:
         rich_style = style.rich_style
-        if self.status and width <= self.status.cell_length + 1:
-            # No room for both
-            strips = self.status.render_strips(width, 1, style, options)
+        if self._is_narrow(width):
+            if height == 0:
+                return []
+            status = self.status
+            if width < status.cell_length:
+                status = Content(status.plain.strip())
+            strips = status.render_strips(
+                width, 1, style, replace(options, rules={})
+            )
+            if options.rules.get("text_wrap") != "nowrap":
+                remaining = None if height is None else height - 1
+                strips += self.title.render_strips(width, remaining, style, options)
             return [line.adjust_cell_length(width, rich_style) for line in strips]
         title_width = self._title_width(width)
         strips = self.title.render_strips(title_width, height, style, options)
@@ -88,8 +102,10 @@ class StatusRow(Visual):
         return container_width
 
     def get_height(self, rules: RulesMap, width: int) -> int:
-        if self.status and width <= self.status.cell_length + 1:
-            return 1
+        if self._is_narrow(width):
+            if rules.get("text_wrap") == "nowrap":
+                return 1
+            return 1 + self.title.get_height(rules, width)
         return self.title.get_height(rules, self._title_width(width))
 
 
