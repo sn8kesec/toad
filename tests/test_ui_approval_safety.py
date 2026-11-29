@@ -583,3 +583,19 @@ def test_reject_from_the_card_reaches_the_agent(project, tmp_path):
         }
 
     drive(make_app(project, mode=None), steps)
+
+
+def test_file_scan_survives_a_closed_session(project):
+    """The scan's workers end without an error when their widgets are gone."""
+    from toad.widgets.path_search import FuzzyPathOptionList
+
+    async def steps(pilot) -> None:
+        path_search = pilot.app.screen.conversation.prompt.path_search
+        await path_search.query_one(FuzzyPathOptionList).remove()
+        path_search._update_paths(["a.py"])
+        path_search.watch_paths([project / "a.py"])
+        path_search.refresh_paths()
+        await pilot.pause(0.5)
+        assert pilot.app.is_running and pilot.app.return_code is None
+
+    drive(make_app(project, mode=None), steps)

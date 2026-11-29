@@ -2,6 +2,7 @@ from __future__ import annotations
 
 
 import asyncio
+from contextlib import contextmanager
 import concurrent.futures
 
 from operator import itemgetter
@@ -405,12 +406,20 @@ class PathSearch(containers.VerticalGroup):
 
     @work(exclusive=True)
     async def refresh_paths(self):
+        with self._unless_closed():
+            await self._refresh_paths()
+
+    @contextmanager
+    def _unless_closed(self):
+        """Let a worker end without an error if the session closed under it.
+
+        A failed worker closes the app. Any other error is raised.
+        """
         from textual.css.query import NoMatches
 
         try:
-            await self._refresh_paths()
+            yield
         except NoMatches:
-            # The session closed during the scan. Any other error is raised.
             if self.is_attached and self.query(FuzzyPathOptionList):
                 raise
 
@@ -459,6 +468,10 @@ class PathSearch(containers.VerticalGroup):
 
     @work(description="watch_paths")
     async def watch_paths(self, paths: list[Path]) -> None:
+        with self._unless_closed():
+            await self._show_paths(paths)
+
+    async def _show_paths(self, paths: list[Path]) -> None:
 
         def path_display(path: Path) -> str:
             try:
@@ -499,4 +512,5 @@ class PathSearch(containers.VerticalGroup):
             paths: A list of paths.
         """
         await self.fuzzy_index.update_paths(paths)
-        self.call_after_refresh(self.option_list.set_loading, False)
+        with self._unless_closed():
+            self.call_after_refresh(self.option_list.set_loading, False)
