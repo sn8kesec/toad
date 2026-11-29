@@ -570,7 +570,6 @@ ModeSwitcher {
 
     max-height: 50vh;
         
-    border: none;
     padding: 0;
     width: auto;    
     max-width: 100;

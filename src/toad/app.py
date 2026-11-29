@@ -314,21 +314,7 @@ class ToadApp(App, inherit_bindings=False):
 
     def get_css_variables(self) -> dict[str, str]:
         variables = super().get_css_variables()
-        tokens = get_tokens(variables)
-        if self.current_theme.name.startswith("ansi-"):
-            # Keep scrollbar colors that suit the terminal's own palette
-            return {**variables, **tokens}
-        return {
-            **variables,
-            **tokens,
-            "scrollbar": tokens["ui-scrollbar"],
-            "scrollbar-hover": tokens["ui-muted"],
-            "scrollbar-active": tokens["ui-focus"],
-            "scrollbar-background": variables["background"],
-            "scrollbar-background-hover": variables["background"],
-            "scrollbar-background-active": variables["background"],
-            "scrollbar-corner-color": variables["background"],
-        }
+        return {**variables, **get_tokens(variables)}
 
     @property
     def config_path(self) -> Path:

@@ -69,12 +69,16 @@ def _blend_tokens(
     if any(color.ansi is not None or color.a != 1 for color in colors):
         return None
     base, text, focus, focus_alt = colors
-    raised = base.blend(text, 0.06)
+    # Raise as far as body text stays readable
+    for amount in (0.06, 0.05, 0.04, 0.03):
+        raised = base.blend(text, amount)
+        if contrast_ratio(text, raised) >= TEXT_CONTRAST:
+            break
     surfaces = (base, raised)
     return {
         "ui-raised": raised.hex,
         "ui-line": base.blend(text, 0.2).hex,
-        "ui-scrollbar": readable(
+        "scrollbar": readable(
             base.blend(text, 0.2), text, (base,), CONTROL_CONTRAST
         ).hex,
         "ui-muted": readable(
@@ -101,13 +105,21 @@ def get_tokens(variables: Mapping[str, str]) -> dict[str, str]:
         variables["secondary"],
     )
     if tokens is None:
-        # ANSI themes have no RGB values to blend
+        # ANSI themes have no RGB values to blend, and keep their own scrollbars
         return {
             "ui-raised": variables["surface"],
             "ui-line": variables["border-blurred"],
-            "ui-scrollbar": variables["scrollbar"],
             "ui-muted": variables["foreground"],
             "ui-focus": variables["border"],
             "ui-focus-alt": variables["secondary"],
         }
-    return dict(tokens)
+    background = variables["background"]
+    return {
+        **tokens,
+        "scrollbar-hover": tokens["ui-muted"],
+        "scrollbar-active": tokens["ui-focus"],
+        "scrollbar-background": background,
+        "scrollbar-background-hover": background,
+        "scrollbar-background-active": background,
+        "scrollbar-corner-color": background,
+    }

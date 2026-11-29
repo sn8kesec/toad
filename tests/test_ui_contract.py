@@ -795,6 +795,7 @@ def test_token_contrast(theme):
     for surface in ("background", "ui-raised"):
         background = Color.parse(variables[surface])
         for token, minimum in (
+            ("foreground", TEXT_CONTRAST),
             ("ui-muted", TEXT_CONTRAST),
             ("ui-focus", CONTROL_CONTRAST),
             ("ui-focus-alt", CONTROL_CONTRAST),
@@ -814,7 +815,6 @@ def test_tokens_exist_on_ansi_themes(theme):
     for token in (
         "ui-raised",
         "ui-line",
-        "ui-scrollbar",
         "ui-muted",
         "ui-focus",
         "ui-focus-alt",
@@ -952,6 +952,7 @@ def test_inline_approval_keeps_its_own_style(project):
         await wait_for(pilot, lambda: question.display and question.has_focus)
         await pilot.pause()
         assert container.styles.border_top[0] == "tall"
+        assert container.styles.background == Color(0, 0, 0, 0.1)
         # The approval background is translucent, so what is behind it matters
         assert conversation.has_class("-column")
         assert conversation.styles.background == Color(0, 0, 0, 0.07)
@@ -966,8 +967,7 @@ def test_help_on_approval_screen_keeps_its_own_style(project):
         await pilot.press("f1")
         await wait_for(pilot, lambda: pilot.app.screen.query("HelpPanel"))
         panel = pilot.app.screen.query("HelpPanel").first()
-        line = Color.parse(pilot.app.get_css_variables()["ui-line"])
-        assert panel.styles.border_left[1] != line
+        assert panel.styles.border_left == ("solid", Color(255, 255, 255, 0.07))
 
     drive(make_app(project), steps)
 
