@@ -49,7 +49,7 @@ def ask_to_write(project, paths, check, size=SIZES[0]) -> None:
 # --- Paths ------------------------------------------------------------------------
 
 
-def test_display_path(tmp_path):
+def test_display_path(tmp_path, monkeypatch):
     root = tmp_path / "project"
     outside = tmp_path / "outside"
     for directory in (root / "src", outside):
@@ -57,7 +57,6 @@ def test_display_path(tmp_path):
     (root / "link").symlink_to(outside)
     (root / "loop").symlink_to(root / "loop")
     (tmp_path / "alias").symlink_to(root)
-    (root / "noaccess").mkdir(0o000)
 
     for path, expected in (
         ("src/a.py", "src/a.py"),
@@ -76,11 +75,16 @@ def test_display_path(tmp_path):
     ):
         assert get_display_path(path, root) == (str(expected.resolve()), True)
     # A path that cannot be resolved is never shown as inside the project
-    for path in ("a\0b", "loop", "loop/a.py", "noaccess/a/b.py"):
+    for path in ("a\0b", "loop", "loop/a.py"):
         assert get_display_path(path, root) == (path, True)
-    (root / "noaccess").chmod(0o700)
     assert get_display_path("a.py", tmp_path / "alias") == ("a.py", False)
     assert get_display_path("a/b.py", None) == ("a/b.py", False)
+
+    def raise_permission_error(*_args, **_kwargs):
+        raise PermissionError("denied")
+
+    monkeypatch.setattr("toad.display_path.os.path.realpath", raise_permission_error)
+    assert get_display_path("noaccess/a/b.py", root) == ("noaccess/a/b.py", True)
 
 
 def test_visible_escapes_disguises():
