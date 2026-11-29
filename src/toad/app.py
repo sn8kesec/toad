@@ -31,7 +31,6 @@ from toad.settings_schema import SCHEMA
 from toad.version import VersionMeta
 from toad import paths
 from toad import atomic
-from toad.screens.base import ToadScreen
 from toad.ui_tokens import get_tokens
 from toad.session_tracker import SessionTracker, SessionDetails
 
@@ -319,8 +318,9 @@ class ToadApp(App, inherit_bindings=False):
 
     def get_system_commands(self, screen: Screen) -> Iterable[SystemCommand]:
         yield from super().get_system_commands(screen)
-        # Approval screens do not use this base class
-        if isinstance(screen, ToadScreen):
+        from toad.screens.store import StoreScreen
+
+        if isinstance(screen, StoreScreen):
             yield SystemCommand(
                 "Fractal", "Explore the Mandelbrot set", self.show_fractal
             )

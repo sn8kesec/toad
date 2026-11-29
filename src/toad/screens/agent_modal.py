@@ -37,12 +37,12 @@ def _is_acp_installed(agent: Agent) -> bool:
 def _get_description(agent: Agent) -> str:
     """Get the help text, with the full description under its title if missing."""
     description = " ".join(Content.from_markup(agent["description"]).plain.split())
-    help = agent["help"].strip()
-    if description.rstrip(".") in " ".join(help.split()):
-        return help
-    title, newline, body = help.partition("\n")
+    help_text = agent["help"].strip()
+    if description.rstrip(".") in " ".join(help_text.split()):
+        return help_text
+    title, newline, body = help_text.partition("\n")
     if not title.startswith("# "):
-        return f"{description}\n\n{help}"
+        return f"{description}\n\n{help_text}"
     return f"{title}\n\n{description}\n{newline}{body}"
 
 

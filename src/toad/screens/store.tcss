@@ -93,12 +93,12 @@ StoreScreen {
 
     AgentItem {
         grid-size: 4 1;
-        grid-columns: 23fr 14fr 10 46fr;
+        grid-columns: 27fr 14fr 10 42fr;
     }
 
     LauncherItem {
         grid-size: 5 1;
-        grid-columns: 3 23fr 14fr 10 46fr;
+        grid-columns: 3 27fr 14fr 10 42fr;
         #description {
             column-span: 2;
         }
@@ -124,6 +124,9 @@ StoreScreen {
             grid-columns: 3 auto 1fr;
             #name {
                 width: auto;
+            }
+            #author {
+                padding-right: 0;
             }
             #digit {
                 row-span: 2;

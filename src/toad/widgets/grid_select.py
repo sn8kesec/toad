@@ -73,7 +73,7 @@ class GridSelect(containers.ItemGrid, can_focus=True):
     def grid_size(self) -> tuple[int, int] | None:
         if self._single_column:
             # Available before layout
-            return (1, len(self.children))
+            return (1, len(self.children)) if self.children else None
         assert isinstance(self.layout, GridLayout)
         return self.layout.grid_size
 

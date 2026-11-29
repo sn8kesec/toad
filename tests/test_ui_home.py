@@ -142,6 +142,16 @@ def test_home_mounts_without_launcher_items(project, launcher):
         await wait_for(pilot, lambda: len(screen.query(AgentItem)) > 5)
         assert not screen.query(LauncherItem)
         assert len(screen.query(".agents-picker")) == 3
+        assert len(screen.query(".no-agents")) == 1
+        assert "Your agents" not in screen_text(pilot.app)
+        # An empty launcher must not trap the arrow keys
+        pickers = list(screen.query(".agents-picker"))
+        for _ in range(3):
+            if pickers[0].has_focus:
+                break
+            await pilot.press("down")
+            await pilot.pause()
+        assert pickers[0].has_focus
 
     drive(make_app(project, launcher=launcher), steps)
 
@@ -427,5 +437,34 @@ def test_fractal_is_not_offered_on_approval_screens(project):
         app.pop_screen()
         await app.push_screen(FractalModal())
         assert not offered(app.screen)
+
+    drive(make_app(project), steps)
+
+
+def test_fractal_help_fits_a_short_terminal(project):
+    async def steps(pilot) -> None:
+        await wait_for_agents(pilot)
+        await pilot.app.push_screen(FractalModal())
+        await pilot.pause()
+        text = screen_text(pilot.app)
+        assert "ctrl+click to zoom out" in text
+        assert "esc Close" in text
+        await pilot.press("escape")
+        await wait_for(pilot, lambda: not isinstance(pilot.app.screen, FractalModal))
+
+    drive(make_app(project), steps, (80, 18))
+
+
+def test_fractal_is_offered_on_home_only(project):
+    async def steps(pilot) -> None:
+        app = pilot.app
+
+        def offered() -> bool:
+            return "Fractal" in {c.title for c in app.get_system_commands(app.screen)}
+
+        assert offered()
+        await app.new_session_screen(app.get_main_screen)
+        await pilot.pause()
+        assert not offered()
 
     drive(make_app(project), steps)

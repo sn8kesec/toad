@@ -265,8 +265,10 @@ class Launcher(containers.VerticalGroup):
         )
         agents = self._agents
         self.set_class(not launcher_agents, "-empty")
-        if launcher_agents:
+        known_agents = any(identity in agents for identity in launcher_agents)
+        if known_agents:
             yield widgets.Static("Your agents", classes="heading")
+        if launcher_agents:
             with LauncherGridSelect(id="launcher-grid-select", single_column=True):
                 for digit, identity in zip_longest(self.DIGITS, launcher_agents):
                     if identity is None:
@@ -274,7 +276,7 @@ class Launcher(containers.VerticalGroup):
                     if identity in agents:
                         yield LauncherItem(digit or "", agents[identity])
 
-        if not launcher_agents:
+        if not known_agents:
             yield widgets.Label(
                 "Choose an agent below to add it to your launcher",
                 classes="no-agents",
@@ -320,8 +322,11 @@ class AgentGridSelect(GridSelect):
     BINDING_GROUP_TITLE = "Agent Select"
 
     def action_cursor_down(self) -> None:
+        highlighted = self.highlighted
         super().action_cursor_down()
-        self.reveal_end()
+        # When the highlight does not move, focus is leaving for another grid
+        if self.highlighted != highlighted:
+            self.reveal_end()
 
     def action_cursor_right(self) -> None:
         super().action_cursor_right()
