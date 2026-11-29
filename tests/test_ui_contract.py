@@ -63,7 +63,12 @@ def drive(
     async def run() -> None:
         async with app.run_test(size=size) as pilot:
             await pilot.pause()
-            await steps(pilot)
+            try:
+                await steps(pilot)
+            finally:
+                # A pending question blinks the title, which can outlive the screens
+                if (timer := app._terminal_title_flash_timer) is not None:
+                    timer.stop()
 
     asyncio.run(run())
 
