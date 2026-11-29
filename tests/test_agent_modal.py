@@ -6,7 +6,9 @@ from textual import events
 import toad
 from toad.agent_schema import Agent
 from toad.app import ToadApp
+from toad.screens.action_modal import ActionModal
 from toad.screens.agent_modal import AgentModal, _is_acp_installed
+from toad.screens.command_edit_modal import CommandEditModal
 from toad.settings import Schema, Settings
 from toad.settings_schema import SCHEMA
 
@@ -99,7 +101,7 @@ def test_agent_modal_install_acp_success_removes_warning_and_adds_to_launcher():
         return "/usr/local/bin/example-acp" if installed["value"] else None
 
     async def fake_push_screen_wait(screen):
-        if screen.__class__.__name__ == "CommandEditModal":
+        if isinstance(screen, CommandEditModal):
             return "npm install -g example-acp"
         installed["value"] = True
         return 0
@@ -119,6 +121,7 @@ def test_agent_modal_install_acp_success_removes_warning_and_adds_to_launcher():
                 await pilot.pause()
                 assert len(modal.query("#acp-warning")) == 0
                 assert modal.launcher_checkbox.value is True
+                assert app.settings.get("launcher.agents", str) == "example.test"
 
     asyncio.run(run())
 
@@ -127,7 +130,7 @@ def test_agent_modal_install_acp_failure_keeps_warning_and_unchecked_launcher():
     agent = _make_agent({"*": "example-acp"})
 
     async def fake_push_screen_wait(screen):
-        if screen.__class__.__name__ == "CommandEditModal":
+        if isinstance(screen, CommandEditModal):
             return "npm install -g example-acp"
         return 1
 
@@ -144,6 +147,10 @@ def test_agent_modal_install_acp_failure_keeps_warning_and_unchecked_launcher():
                 await pilot.pause()
                 await pilot.click("#run-action")
                 await pilot.pause()
+                assert any(
+                    isinstance(call.args[0], ActionModal)
+                    for call in app.push_screen_wait.call_args_list
+                )
                 assert len(modal.query("#acp-warning")) == 1
                 assert modal.launcher_checkbox.value is False
 

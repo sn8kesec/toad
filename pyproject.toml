@@ -48,4 +48,9 @@ build-backend = "hatchling.build"
 packages = ["src/toad"]
 
 [dependency-groups]
-dev = ["mypy>=1.19.1", "pyinstrument>=5.1.1", "textual-dev>=1.8.0"]
+dev = [
+    "mypy>=1.19.1",
+    "pyinstrument>=5.1.1",
+    "pytest>=9.0.0",
+    "textual-dev>=1.8.0",
+]
