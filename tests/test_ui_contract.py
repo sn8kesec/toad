@@ -904,7 +904,7 @@ def test_help_panel_lists_home_keys(project):
 def test_help_panel_lists_conversation_and_permission_keys(project):
     async def steps(pilot) -> None:
         assert_listed(
-            await help_text(pilot), "Sidebar", "Home", "Sessions", "Settings", "Help"
+            await help_text(pilot), "Sidebar", "Sessions", "Settings", "Help", "Line"
         )
         await pilot.press("f1")
         request(pilot.app.screen.conversation, diff_content(), "edit")

@@ -6,6 +6,11 @@ SessionsScreen {
         text-style: bold;
     }
 
+    #hint {
+        margin: 1 2 0 2;
+        color: $ui-muted;
+    }
+
     .instructions {
         width: auto;
         margin: 0 2;

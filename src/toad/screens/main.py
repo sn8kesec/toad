@@ -70,24 +70,11 @@ class MainScreen(ToadScreen, can_focus=False):
 
     COMMANDS = {ModeProvider}
 
-    SESSION_NAVIGATION_GROUP = Binding.Group(description="Sessions")
+    # Home and the other sessions are reached from the sessions screen (ctrl+s).
+    # Their old keys do not arrive in every terminal: ctrl+[ is escape,
+    # ctrl+h can be backspace, and no Mac keyboard has F20.
     BINDINGS = [
-        Binding("ctrl+b,f20", "show_sidebar", "Sidebar"),
-        Binding("ctrl+h", "go_home", "Home"),
-        Binding(
-            "ctrl+left_square_bracket",
-            "session_previous",
-            "Previous session",
-            show=False,
-            group=SESSION_NAVIGATION_GROUP,
-        ),
-        Binding(
-            "ctrl+right_square_bracket",
-            "session_next",
-            "Next session",
-            show=False,
-            group=SESSION_NAVIGATION_GROUP,
-        ),
+        Binding("ctrl+b", "show_sidebar", "Sidebar"),
     ]
 
     BINDING_GROUP_TITLE = "Screen"

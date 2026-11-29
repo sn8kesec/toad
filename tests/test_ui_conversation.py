@@ -340,9 +340,10 @@ def test_thought_scrolls_and_maximizes(project):
         assert thought.region.height == 9
         assert thought.max_scroll_y > 0
         thought.focus()
+        await wait_for(pilot, lambda: thought.has_focus)
         await pilot.press("home")
-        await pilot.pause(0.2)
-        assert thought.scroll_offset.y == 0
+        # The scroll is animated, and takes longer on a loaded machine
+        await wait_for(pilot, lambda: thought.scroll_offset.y == 0)
         app.screen.maximize(thought)
         await wait_for(pilot, lambda: thought.region.height > 20)
 
@@ -758,7 +759,7 @@ def test_footer_fits_at_80_columns(project):
         await pilot.pause(0.2)
         footer = screen.query_one(Footer)
         text = lines(footer)[0]
-        for description in ("Send", "Sidebar", "Home", "Sessions", "Help", "Settings"):
+        for description in ("Send", "Line", "Sidebar", "Sessions", "Help", "Settings"):
             assert description in text
         assert footer.max_scroll_x == 0
         # Keys that are not in the footer are in the help panel
@@ -767,7 +768,7 @@ def test_footer_fits_at_80_columns(project):
         await pilot.pause(0.5)
         text = screen_text(pilot.app)
         # Wide descriptions wrap in the panel
-        for word in ("Line", "Block", "Focus", "Previous", "Next", "session"):
+        for word in ("Block", "Focus", "Complete"):
             assert word in text
 
     drive(make_app(project, mode=None), steps, (80, 24))
