@@ -9,9 +9,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  # A run on main always finishes, so each merge has a result
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A newer push to a pull request replaces its run. Each push to main gets a
+  # group of its own, so no run on main is cancelled or dropped while pending.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   pytest:
