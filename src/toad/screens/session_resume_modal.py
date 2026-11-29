@@ -6,9 +6,9 @@ from textual.app import ComposeResult
 from textual import getters
 from textual import widgets
 from textual import containers
-from textual.screen import ModalScreen
 
 from toad.db import DB, Session
+from toad.screens.base import ToadModal
 
 HELP = """\
 # Session Resume
@@ -17,7 +17,7 @@ Pick a session to resume.
 """
 
 
-class SessionResumeModal(ModalScreen[Session]):
+class SessionResumeModal(ToadModal[Session]):
     """Dialog to select a session to resume."""
 
     CSS_PATH = "session_resume_modal.tcss"

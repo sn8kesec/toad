@@ -5,7 +5,7 @@ from textual.app import ComposeResult
 from textual import lazy
 from textual import containers
 from textual.content import Content
-from textual.screen import ModalScreen, ScreenResultType
+from textual.screen import ScreenResultType
 from textual.widgets import Input, Select, Checkbox, Footer, Static, TextArea
 from textual.compose import compose
 from textual.validation import Validator, Number
@@ -14,13 +14,14 @@ from textual import getters
 
 from toad.settings import Setting
 from toad.app import ToadApp
+from toad.screens.base import ToadModal
 
 
 class SettingsInput(Input):
     pass
 
 
-class SettingsScreen(ModalScreen):
+class SettingsScreen(ToadModal):
     BINDINGS = [
         ("escape", "dismiss", "Dismiss settings"),
         ("ctrl+s", "screen.focus('#search')", "Focus search"),

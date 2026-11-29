@@ -22,10 +22,8 @@ class Plan(containers.Grid):
     DEFAULT_CSS = """
 
     Plan {        
-        # border: panel $secondary;
-        border-top: ascii $secondary;            
-        border-bottom: ascii $secondary;
-        background: black 10%;        
+        border-top: solid $foreground 15%;
+        border-bottom: solid $foreground 15%;
         margin: 1 0 1 0 !important;   # Special case because the tall border reduces the apparent width           
         padding: 0 1 0 1;        
         height: auto;                        

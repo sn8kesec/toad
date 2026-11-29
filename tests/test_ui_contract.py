@@ -7,6 +7,7 @@ import json
 from typing import Any, Awaitable, Callable
 
 import pytest
+from textual.color import Color
 from textual.css.query import NoMatches
 from textual.geometry import Region
 from textual.widgets import Button, Checkbox, Footer, Input, Label, Select
@@ -26,6 +27,12 @@ from toad.screens.sessions import SessionsScreen
 from toad.screens.settings import SettingsScreen
 from toad.screens.store import LauncherGridSelect, LauncherItem, StoreScreen
 from toad.settings_schema import SCHEMA
+from toad.ui_tokens import (
+    CONTROL_CONTRAST,
+    TEXT_CONTRAST,
+    contrast_ratio,
+    readable,
+)
 from toad.widgets.grid_select import GridSelect
 from toad.widgets.question import Question
 from toad.widgets.side_bar import SideBar
@@ -59,6 +66,13 @@ def drive(
             await steps(pilot)
 
     asyncio.run(run())
+
+
+def screen_text(app: ToadApp) -> str:
+    return "\n".join(
+        "".join(segment.text for segment in strip)
+        for strip in app.screen._compositor.render_strips()
+    )
 
 
 @pytest.fixture
@@ -307,6 +321,7 @@ def test_directory_edit(project):
         await pilot.pause()
         directory_input = pilot.app.screen.query_one(DirectoryInput)
         assert directory_input.has_focus
+        assert directory_input.content_size.height == 1
         directory_input.value = str(project / "src")
         await pilot.press("enter")
         await pilot.pause()
@@ -458,6 +473,39 @@ def test_agent_supplied_tool_title_is_literal(project):
         assert title in content.plain
         # Failure is stated in words, not by color alone.
         assert "failed" in content.plain
+
+    drive(make_app(project, mode=None), steps)
+
+
+@pytest.mark.parametrize("opener, query", [("/", "SlashComplete"), ("@", "PathSearch")])
+def test_prompt_search_shows_typed_text(project, opener, query):
+    async def steps(pilot) -> None:
+        screen = pilot.app.screen
+        await wait_for(pilot, lambda: screen.conversation.prompt.has_focus_within)
+        await pilot.press(opener)
+        await wait_for(pilot, lambda: screen.query_one(f"{query} Input").has_focus)
+        await pilot.press(*"zqj")
+        await wait_for(pilot, lambda: "zqj" in screen_text(pilot.app))
+        assert screen.query_one(f"{query} Input").content_size.height == 1
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_prompt_shows_typed_text_and_mode(project):
+    async def steps(pilot) -> None:
+        screen = pilot.app.screen
+        prompt = screen.conversation.prompt
+        container = prompt.query_one("#prompt-container")
+        await wait_for(pilot, lambda: prompt.has_focus_within)
+        await pilot.press(*"zqj")
+        await pilot.pause()
+        assert "zqj" in screen_text(pilot.app)
+        assert prompt.prompt_text_area.styles.border_top[0] == ""
+        agent_border = container.styles.border_top[1]
+        prompt.shell_mode = True
+        await pilot.pause()
+        # Shell mode must look different from agent mode
+        assert container.styles.border_top[1] != agent_border
 
     drive(make_app(project, mode=None), steps)
 
@@ -646,13 +694,6 @@ def test_install_runs_the_edited_command(project, side_effects):
     drive(make_app(project), steps)
 
 
-def screen_text(app: ToadApp) -> str:
-    return "\n".join(
-        "".join(segment.text for segment in strip)
-        for strip in app.screen._compositor.render_strips()
-    )
-
-
 @pytest.mark.parametrize("size", SIZES)
 def test_diff_permission_shows_file_and_lines(project, size):
     async def steps(pilot) -> None:
@@ -734,6 +775,48 @@ def test_settings_change_is_saved(project):
         )
 
     drive(make_app(project), steps)
+
+
+# --- Colors ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("theme", THEMES)
+def test_token_contrast(theme):
+    app = ToadApp()
+    app.theme = theme
+    variables = app.get_css_variables()
+    for surface in ("background", "ui-raised"):
+        background = Color.parse(variables[surface])
+        for token, minimum in (
+            ("ui-muted", TEXT_CONTRAST),
+            ("ui-focus", CONTROL_CONTRAST),
+            ("ui-focus-alt", CONTROL_CONTRAST),
+        ):
+            ratio = contrast_ratio(Color.parse(variables[token]), background)
+            assert ratio >= minimum, (token, surface, ratio)
+
+
+@pytest.mark.parametrize("theme", ["ansi-dark", "ansi-light"])
+def test_tokens_exist_on_ansi_themes(theme):
+    app = ToadApp()
+    app.theme = theme
+    variables = app.get_css_variables()
+    for token in ("ui-raised", "ui-line", "ui-muted", "ui-focus", "ui-focus-alt"):
+        assert variables[token]
+
+
+def test_contrast_ratio():
+    assert contrast_ratio(Color.parse("#000"), Color.parse("#fff")) == pytest.approx(21)
+    assert contrast_ratio(Color.parse("#767676"), Color.parse("#fff")) == pytest.approx(
+        4.54, abs=0.01
+    )
+
+
+def test_readable_continues_past_a_weak_color():
+    background = Color.parse("#808080")
+    weak = Color.parse("#8a8a8a")
+    color = readable(weak, weak, (background,), TEXT_CONTRAST)
+    assert contrast_ratio(color, background) >= TEXT_CONTRAST
 
 
 # --- Help panel ---------------------------------------------------------------
@@ -825,3 +908,10 @@ def test_screens_mount(project, theme):
         assert isinstance(app.screen, MainScreen)
 
     drive(make_app(project), steps)
+
+
+def test_approval_screens_do_not_use_shared_control_styles():
+    for screen in (PermissionsScreen, CommandEditModal, ActionModal):
+        assert not {"ToadScreen", "ToadModal"} & screen._css_type_names
+    for screen in (MainScreen, StoreScreen, SettingsScreen, SessionsScreen):
+        assert {"ToadScreen", "ToadModal"} & screen._css_type_names

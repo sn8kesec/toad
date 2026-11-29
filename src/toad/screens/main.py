@@ -9,7 +9,6 @@ from textual.binding import Binding
 from textual.command import Hit, Hits, Provider, DiscoveryHit
 from textual.content import Content
 from textual.events import ScreenResume
-from textual.screen import Screen
 from textual.reactive import var, reactive
 from textual.widgets import Footer, OptionList, DirectoryTree, Tree
 from textual import containers
@@ -21,6 +20,7 @@ from toad import messages
 from toad.agent_schema import Agent
 from toad.acp import messages as acp_messages
 
+from toad.screens.base import ToadScreen
 from toad.widgets.plan import Plan
 from toad.widgets.throbber import Throbber
 from toad.widgets.conversation import Conversation
@@ -63,7 +63,7 @@ class ModeProvider(Provider):
             )
 
 
-class MainScreen(Screen, can_focus=False):
+class MainScreen(ToadScreen, can_focus=False):
     AUTO_FOCUS = "Conversation Prompt TextArea"
 
     CSS_PATH = "main.tcss"

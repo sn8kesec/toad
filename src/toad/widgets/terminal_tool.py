@@ -53,7 +53,7 @@ class TerminalTool(Terminal):
     DEFAULT_CSS = """
     TerminalTool {
         height: auto;
-        border: panel $text-primary;
+        border: round $text-primary;
     }
     """
 

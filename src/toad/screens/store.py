@@ -6,7 +6,6 @@ from random import shuffle
 from typing import Literal, Self
 
 from textual.binding import Binding
-from textual.screen import Screen
 from textual import events
 from textual import work
 from textual import getters
@@ -21,6 +20,7 @@ from textual import widgets
 
 import toad
 from toad.app import ToadApp
+from toad.screens.base import ToadScreen
 from toad.format_path import format_path
 from toad.pill import pill
 from toad import messages
@@ -323,7 +323,7 @@ class Container(containers.VerticalScroll):
         return super().allow_focus() and self.show_vertical_scrollbar
 
 
-class StoreScreen(Screen):
+class StoreScreen(ToadScreen):
     BINDING_GROUP_TITLE = "Screen"
     CSS_PATH = "store.tcss"
     FOCUS_GROUP = Binding.Group("Focus")

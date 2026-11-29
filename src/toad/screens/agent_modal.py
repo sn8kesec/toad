@@ -9,7 +9,6 @@ from textual.app import ComposeResult
 
 from textual import work
 from textual.content import Content
-from textual.screen import ModalScreen
 from textual import containers
 from textual import widgets
 from textual.reactive import var
@@ -18,6 +17,7 @@ import toad
 from textual.binding import Binding
 from toad.agent_schema import Action, Agent, OS, Command
 from toad.app import ToadApp
+from toad.screens.base import ToadModal
 
 
 def _is_acp_installed(agent: Agent) -> bool:
@@ -40,7 +40,7 @@ class DescriptionContainer(containers.VerticalScroll):
         return self.show_vertical_scrollbar
 
 
-class AgentModal(ModalScreen):
+class AgentModal(ToadModal):
     AUTO_FOCUS = "Select#action-select"
 
     BINDINGS = [

@@ -81,7 +81,7 @@ class Mandelbrot(Widget):
     ALLOW_SELECT = False
     DEFAULT_CSS = """
     Mandelbrot {        
-        border: block black 20%;
+        border: block $surface;
         text-wrap: nowrap;
         text-overflow: clip;
         overflow: hidden;

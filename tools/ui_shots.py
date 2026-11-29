@@ -100,6 +100,7 @@ async def shoot(output: Path, project: Path, theme: str, size: tuple[int, int]) 
         await save("conversation")
         conversation.prompt.ask(Ask("Run the tests?", PERMISSION_OPTIONS))
         await save("conversation-ask")
+        app.terminal_alert(False)
         app.push_screen("sessions")
         await save("sessions")
 

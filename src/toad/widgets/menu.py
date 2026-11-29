@@ -45,7 +45,7 @@ class Menu(ListView, can_focus=True):
         position: absolute;
         color: $foreground;
         background: $panel;
-        border: block $panel;
+        border: round $panel;
         constrain: inside inside;
    
         & > MenuOption {         
