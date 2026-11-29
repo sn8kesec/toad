@@ -306,6 +306,8 @@ class ToadApp(App, inherit_bindings=False):
         )
         self._session_tracker = SessionTracker(self.session_update_signal)
         self.temporary_background_screen: Screen | None = None
+        self.crash_report_path: Path | None = None
+        """Report of the first unhandled error, if there was one."""
 
         super().__init__()
         self.project_dir = Path(project_dir or "./").expanduser().resolve()
@@ -703,7 +705,20 @@ class ToadApp(App, inherit_bindings=False):
                     title="Automatic copy",
                 )
 
+    def _handle_exception(self, error: Exception) -> None:
+        if self.crash_report_path is None:
+            try:
+                from toad import crash_report
+
+                self.crash_report_path = crash_report.write(error)
+            except Exception:
+                # The original error must still be handled
+                pass
+        super()._handle_exception(error)
+
     def run_on_exit(self):
+        if self.crash_report_path is not None:
+            print(f"Toad stopped unexpectedly. Report: {self.crash_report_path}")
         if self.update_required and self.version_meta is not None:
             version_meta = self.version_meta
             from rich.console import Console
