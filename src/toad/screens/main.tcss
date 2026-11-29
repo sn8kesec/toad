@@ -84,6 +84,7 @@ Conversation {
     
     &.-column {
         max-width: 100;             
+        background: black 7%;   
         
         #info-container {            
             margin: 1 1;
@@ -259,13 +260,10 @@ Conversation {
         border-title-style: bold;
 
         &.-success {            
-            border: round $ui-line;                  
             border-title-color: $text-success;
-            background: transparent;        
             opacity: 90%;
             border-title-style: not bold;                                 
             &:light {
-                border: round $ui-line;                  
                 border-title-color: auto 90%;
             }
         }
@@ -274,11 +272,9 @@ Conversation {
         &.-error {            
             border: round $error-muted;                  
             border-title-color: $text-error;
-            background: transparent;        
             opacity: 90%;
             border-title-style: not bold;                                 
             &:light {
-                border: round $error-muted;                  
                 border-title-color: auto 90%;
             }
         }
@@ -484,6 +480,14 @@ Prompt {
         }
     }
 
+    #info-container ModeSwitcher {
+        border: none;
+        background: $ui-raised;
+        &:focus {
+            border: none;
+        }
+    }
+
     # Approval requests
     &.-mode-ask #prompt-container {
         border: tall transparent;
@@ -567,10 +571,6 @@ ModeSwitcher {
     max-height: 50vh;
         
     border: none;
-    background: $ui-raised;
-    &:focus {
-        border: none;
-    }
     padding: 0;
     width: auto;    
     max-width: 100;

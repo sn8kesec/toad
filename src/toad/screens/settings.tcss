@@ -29,22 +29,8 @@ SettingsScreen {
         margin: 1 0 0 0;        
     }
 
-    Input,Select SelectCurrent, Checkbox,TextArea {
-        border: round $ui-line;
-        &:focus {
-            border: round $ui-focus;
-        }
-    }
-    Select:focus > SelectCurrent {        
-        border: round $ui-focus;        
-    }
-
     .input {
         margin: 1 0 1 0;        
-    }
-
-    Input.-invalid {
-        border: round $error;
     }
 
     TextArea {

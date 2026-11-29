@@ -158,13 +158,13 @@ Footer {
 
 HelpPanel {    
     
-    border-left: solid $ui-line;
+    border-left: solid white 7%;
     padding-right: 0;
     # color: $text-secondary;
     
     #widget-help {
         # color: $text-secondary;
-        border: round $ui-line;
+        border: round $secondary;
         background: transparent;
         margin-top: 0;
         padding: 0 0;        
@@ -208,7 +208,7 @@ Toast {
         color: $text;            
     }    
     &.-information {
-        border: round $ui-line;                          
+        border: round $primary;                          
     }
     &.-warning {
         border: round $warning;                        
@@ -259,6 +259,17 @@ SessionsTabs {
 # CommandEditModal, and ActionModal), which do not use these base classes.
 ToadScreen, ToadModal {
 
+    HelpPanel {
+        border-left: solid $ui-line;
+        #widget-help {
+            border: round $ui-line;
+        }
+    }
+
+    Toast.-information {
+        border: round $ui-line;
+    }
+
     Input, TextArea, OptionList, SelectCurrent, ToggleButton {
         border: round $ui-line;
         # A filled background would show square corners behind the border
@@ -269,14 +280,15 @@ ToadScreen, ToadModal {
         }
     }
 
-    # A border would leave no room for text
-    .-textual-compact, .-textual-compact:focus {
-        border: none;
-    }
-
     Input.-invalid {
         border: round $error;
     }
+
+    # A border would leave no room for text
+    .-textual-compact, .-textual-compact:focus, Input.-textual-compact.-invalid {
+        border: none;
+    }
+
 
     Select:focus > SelectCurrent {
         border: round $ui-focus;
@@ -325,7 +337,6 @@ ToadScreen, ToadModal {
             background: $ui-raised;
         }
         &.-primary {
-            color: $ui-focus;
             border: round $ui-focus;
             text-style: bold;
             &:focus {

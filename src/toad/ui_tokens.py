@@ -6,7 +6,7 @@ from textual.color import Color, ColorParseError
 TEXT_CONTRAST = 4.5
 """Minimum contrast for text (WCAG AA)."""
 CONTROL_CONTRAST = 3.0
-"""Minimum contrast for focus indicators (WCAG AA)."""
+"""Minimum contrast for focus borders and scrollbars (WCAG AA)."""
 
 BLACK = Color(0, 0, 0)
 WHITE = Color(255, 255, 255)
@@ -74,6 +74,9 @@ def _blend_tokens(
     return {
         "ui-raised": raised.hex,
         "ui-line": base.blend(text, 0.2).hex,
+        "ui-scrollbar": readable(
+            base.blend(text, 0.2), text, (base,), CONTROL_CONTRAST
+        ).hex,
         "ui-muted": readable(
             base.blend(text, 0.6), text, surfaces, TEXT_CONTRAST
         ).hex,
@@ -102,6 +105,7 @@ def get_tokens(variables: Mapping[str, str]) -> dict[str, str]:
         return {
             "ui-raised": variables["surface"],
             "ui-line": variables["border-blurred"],
+            "ui-scrollbar": variables["scrollbar"],
             "ui-muted": variables["foreground"],
             "ui-focus": variables["border"],
             "ui-focus-alt": variables["secondary"],

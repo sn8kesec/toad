@@ -566,8 +566,7 @@ def test_diff_permission_answers(project, monkeypatch, keys, expected):
 
     async def steps(pilot) -> None:
         future = request(pilot.app.screen.conversation, diff_content(), "edit")
-        await wait_for(pilot, lambda: isinstance(pilot.app.screen, PermissionsScreen))
-        await wait_for(pilot, lambda: pilot.app.screen.query("DiffView"))
+        await wait_for_diff(pilot)
         question = pilot.app.screen.question
         assert question.has_focus and question.selection == 0
         assert not future.done()
@@ -608,6 +607,8 @@ def test_permission_click_highlights_without_submitting(project, content, kind):
                 else conversation.prompt.query_one(Question).has_focus
             ),
         )
+        if kind == "edit":
+            await wait_for_diff(pilot)
         question = pilot.app.screen.query(Question).last()
         await wait_for(pilot, lambda: len(question.query("Option")) == 4)
         await pilot.pause()
@@ -623,7 +624,7 @@ def test_permission_click_highlights_without_submitting(project, content, kind):
 def test_permission_options_are_reachable_and_ordered(project, size):
     async def steps(pilot) -> None:
         request(pilot.app.screen.conversation, diff_content(), "edit")
-        await wait_for(pilot, lambda: isinstance(pilot.app.screen, PermissionsScreen))
+        await wait_for_diff(pilot)
         await pilot.pause(0.2)
         screen = pilot.app.screen
         options = list(screen.question.query("Option"))
@@ -649,6 +650,13 @@ def test_dangerous_shell_command_is_highlighted(project):
         assert not any("error" in style for style in styles(safe))
 
     drive(make_app(project, mode=None), steps)
+
+
+async def wait_for_diff(pilot) -> None:
+    """Wait for the permission screen to finish adding diffs."""
+    await wait_for(pilot, lambda: isinstance(pilot.app.screen, PermissionsScreen))
+    await wait_for(pilot, lambda: pilot.app.screen.query("DiffView"))
+    await wait_for(pilot, lambda: pilot.app.screen.navigator.option_count > 0)
 
 
 async def open_install_prompt(pilot) -> tuple[AgentModal, str]:
@@ -698,8 +706,7 @@ def test_install_runs_the_edited_command(project, side_effects):
 def test_diff_permission_shows_file_and_lines(project, size):
     async def steps(pilot) -> None:
         request(pilot.app.screen.conversation, diff_content(), "edit")
-        await wait_for(pilot, lambda: isinstance(pilot.app.screen, PermissionsScreen))
-        await wait_for(pilot, lambda: pilot.app.screen.query("DiffView"))
+        await wait_for_diff(pilot)
         await pilot.pause(0.2)
         text = screen_text(pilot.app)
         for shown in ("src/upload.py", "send_once()", "send_again()"):
@@ -794,6 +801,9 @@ def test_token_contrast(theme):
         ):
             ratio = contrast_ratio(Color.parse(variables[token]), background)
             assert ratio >= minimum, (token, surface, ratio)
+    thumb = Color.parse(variables["scrollbar"])
+    track = Color.parse(variables["scrollbar-background"])
+    assert contrast_ratio(thumb, track) >= CONTROL_CONTRAST
 
 
 @pytest.mark.parametrize("theme", ["ansi-dark", "ansi-light"])
@@ -801,7 +811,14 @@ def test_tokens_exist_on_ansi_themes(theme):
     app = ToadApp()
     app.theme = theme
     variables = app.get_css_variables()
-    for token in ("ui-raised", "ui-line", "ui-muted", "ui-focus", "ui-focus-alt"):
+    for token in (
+        "ui-raised",
+        "ui-line",
+        "ui-scrollbar",
+        "ui-muted",
+        "ui-focus",
+        "ui-focus-alt",
+    ):
         assert variables[token]
 
 
@@ -861,7 +878,7 @@ def test_help_panel_lists_conversation_and_permission_keys(project):
         )
         await pilot.press("f1")
         request(pilot.app.screen.conversation, diff_content(), "edit")
-        await wait_for(pilot, lambda: isinstance(pilot.app.screen, PermissionsScreen))
+        await wait_for_diff(pilot)
         assert_listed(
             await help_text(pilot),
             "Allow once",
@@ -913,5 +930,57 @@ def test_screens_mount(project, theme):
 def test_approval_screens_do_not_use_shared_control_styles():
     for screen in (PermissionsScreen, CommandEditModal, ActionModal):
         assert not {"ToadScreen", "ToadModal"} & screen._css_type_names
-    for screen in (MainScreen, StoreScreen, SettingsScreen, SessionsScreen):
+    for screen in (
+        MainScreen,
+        StoreScreen,
+        SettingsScreen,
+        SessionsScreen,
+        AgentModal,
+        SessionResumeModal,
+    ):
         assert {"ToadScreen", "ToadModal"} & screen._css_type_names
+
+
+def test_inline_approval_keeps_its_own_style(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        container = conversation.prompt.query_one("#prompt-container")
+        await pilot.pause()
+        assert container.styles.border_top[0] == "round"
+        request(conversation, TEXT_CONTENT, "execute")
+        question = conversation.prompt.query_one(Question)
+        await wait_for(pilot, lambda: question.display and question.has_focus)
+        await pilot.pause()
+        assert container.styles.border_top[0] == "tall"
+        # The approval background is translucent, so what is behind it matters
+        assert conversation.has_class("-column")
+        assert conversation.styles.background == Color(0, 0, 0, 0.07)
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_help_on_approval_screen_keeps_its_own_style(project):
+    async def steps(pilot) -> None:
+        pilot.app.push_screen(PermissionsScreen(PERMISSION_OPTIONS, [PERMISSION_DIFF]))
+        await wait_for_diff(pilot)
+        await pilot.press("f1")
+        await wait_for(pilot, lambda: pilot.app.screen.query("HelpPanel"))
+        panel = pilot.app.screen.query("HelpPanel").first()
+        line = Color.parse(pilot.app.get_css_variables()["ui-line"])
+        assert panel.styles.border_left[1] != line
+
+    drive(make_app(project), steps)
+
+
+def test_mode_switcher_has_no_border(project):
+    async def steps(pilot) -> None:
+        from toad.widgets.prompt import ModeSwitcher
+
+        switcher = pilot.app.screen.query_one(ModeSwitcher)
+        raised = Color.parse(pilot.app.get_css_variables()["ui-raised"])
+        switcher.focus()
+        await pilot.pause()
+        assert switcher.styles.border_top[0] == ""
+        assert switcher.styles.background == raised
+
+    drive(make_app(project, mode=None), steps)
