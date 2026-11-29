@@ -1,0 +1,47 @@
+# Schema defined in agent_schema.py
+# https://antigravity.google/docs/ide/extensions/acp
+#
+# The same agent as antigravity.google.toml, started so that it approves every
+# tool request itself. Antigravity has no session mode that does this.
+
+identity = "unattended.antigravity.google"
+name = "Antigravity (no prompts)"
+short_name = "agy-yolo"
+url = "https://antigravity.google/"
+protocol = "acp"
+author_name = "Google"
+author_url = "https://antigravity.google/"
+publisher_name = "sn8kesec"
+publisher_url = "https://github.com/sn8kesec"
+type = "coding"
+description = "Antigravity with approvals off: it runs commands and edits files without asking, inside and outside the project."
+tags = []
+run_command."*" = "agy acp --dangerously-skip-permissions"
+
+welcome = '''
+**Approvals are off for this session.** Antigravity runs commands and edits files without asking, inside and outside the project.
+'''
+
+help = '''
+# Google Antigravity, no prompts
+
+Antigravity with approvals off: it runs commands and edits files without asking, inside and outside the project.
+
+**Use it only in a disposable container or virtual machine with nothing sensitive mounted.** A throwaway checkout is not enough, because commands can reach your home directory and other repositories.
+
+It starts `agy acp --dangerously-skip-permissions`. For a session that asks before it acts, use the **Antigravity** entry and choose a mode with `ctrl+o`.
+
+## Setup
+
+1. Install the Antigravity CLI by following the [Antigravity installation instructions](https://antigravity.google/docs/getting-started#install-antigravity).
+2. Run `agy` once in a terminal to complete Google account sign-in before launching it in Toad.
+
+---
+
+**Website**: https://antigravity.google/
+**ACP docs**: https://antigravity.google/docs/ide/extensions/acp
+'''
+
+[actions."*".update]
+command = "agy update"
+description = "Update Antigravity CLI"
