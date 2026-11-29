@@ -176,6 +176,11 @@ class Mandelbrot(Widget):
         if self.zoom_timer:
             self.zoom_timer.stop()
 
+    def on_unmount(self) -> None:
+        self.release_mouse()
+        if self.zoom_timer:
+            self.zoom_timer.stop()
+
     def on_mouse_move(self, event: events.MouseMove) -> None:
         self.zoom_position = event.offset
 

@@ -1,64 +1,41 @@
 
-StoreScreen {    
+StoreScreen {
+
+    #header {
+        padding: 0 1;
+        border-bottom: solid $ui-line;
+        #info {
+            width: auto;
+            margin-right: 2;
+        }
+    }
+
+    DirectoryDisplay {
+        width: 1fr;
+        CondensedPath {
+            pointer: pointer;
+            width: 100%;
+            text-align: right;
+            color: $ui-muted;
+            &:hover {
+                color: $foreground;
+                text-style: underline;
+            }
+        }
+    }
 
     #container {
         overflow: hidden auto;
     }
 
-    .instruction-text {
-        text-style: dim italic;
-        padding: 1 2;
-    }
-
     .heading {
-        margin: 0 0 0 0;
-        padding: 1 1 0 2;                
-    }
-    .sponsor-me {        
-        padding: 0 1;
-        color: $text 70%;   
-        border: blank;     
-    }
-    Footer {    
-        .footer-key--key {            
-        background: transparent;            
-            padding: 0 1;        
-        }
+        padding: 1 1 0 1;
+        text-style: bold;
     }
 
-    DirectoryDisplay {
-        padding: 0 1 0 2;
-        border-bottom: solid $ui-line;
-
-        
-        CondensedPath {
-            pointer:pointer;
-            width: 100%;
-            color: $text-warning;
-            &:hover {
-                background: $foreground 4%;
-                text-style: underline;                
-            }
-        }
-    }
-
-    #title-container {
-        align: center top;
-        dock: top;        
-        #title-grid {
-            margin: 0 1;
-            border: round $ui-line;
-            grid-size: 2 1;            
-            height: auto;
-            grid-columns: 24 1fr;
-            grid-rows: auto;
-            grid-gutter: 1 2;
-            min-width: 40;       
-            Mandelbrot {   
-                border: none;             
-                height: 100%;                                                                
-            }
-        }        
+    #credits {
+        padding: 2 1 1 1;
+        color: $ui-muted;
     }
 
     LoadingIndicator {
@@ -67,102 +44,100 @@ StoreScreen {
 
     GridSelect {
         grid-gutter: 0;
-        height: auto;        
-        padding: 0;        
-        margin: 0 0;    
-
-        &.-highlight {
-            background: $ui-raised;
-            border: blank;
-        }
-
-        &:focus * {
-            &.-highlight {
-                background: $background;
-                border: round $ui-focus;
-            }
-        }         
-
+        height: auto;
+        margin: 0 1 0 0;
     }
 
-    GridSelect {        
-        margin: 0 1;
-        border: round $ui-line;
-        keyline: none
-    }
-
-    Launcher GridSelect {
-        keyline: none;
-        margin: 0;
-        border: none;
-    }
-    
-    AgentItem {
-        height: auto;             
-        border: blank;
-        padding: 0 1    ;        
+    AgentItem, LauncherItem, .sponsor-me {
+        height: auto;
+        padding: 0 1;
+        border-left: outer transparent;
+        pointer: pointer;
         &:hover {
             background: $ui-raised;
         }
-        pointer: pointer;
-
-        Grid {
-            grid-size: 2 1;
-            grid-columns: 1fr auto;
-            height: auto;
-            #type {
-                text-align: right;
-            }
-        }
-        #description {
-            text-style: dim;
-        }
-        #author {
-            text-style: italic;
-            color: $text-secondary;
+        &.-highlight {
+            background: $ui-raised;
+            border-left: outer $ui-focus;
         }
     }
 
-    Launcher {
-        GridSelect {
-            width: 1fr;            
+    # Lines up with the names in the launcher
+    AgentItem, .sponsor-me {
+        padding: 0 1 0 4;
+    }
+
+    .sponsor-me {
+        color: $ui-muted;
+    }
+
+    AgentItem, LauncherItem {
+        layout: grid;
+        grid-rows: 1;
+        Label, Static {
+            width: 1fr;
+            text-wrap: nowrap;
+            text-overflow: ellipsis;
+            padding-right: 2;
         }
-        &.-empty {
-            LauncherGridSelect {
-                visibility: hidden;
-            }
+        #author, #type, #description, #digit {
+            color: $ui-muted;
         }
-        .no-agents {
-            text-style: dim italic;
-            padding: 1 2;
-        }            
+        #type {
+            padding-right: 1;
+        }
+        #description {
+            padding-right: 0;
+        }
+    }
+
+    AgentItem {
+        grid-size: 4 1;
+        grid-columns: 23fr 14fr 10 46fr;
     }
 
     LauncherItem {
-        height: auto;               
-        border: blank;
-        padding: 0 1;
-        &:hover {
-            background: $ui-raised;
-        }
-        pointer: pointer;
-        Digits {
-            width: auto;
-            padding: 0 1 0 0;
-            color: $text-success;
-            # text-style: bold;
-        }
+        grid-size: 5 1;
+        grid-columns: 3 23fr 14fr 10 46fr;
         #description {
-            text-style: dim;
-            text-wrap: nowrap;
-            text-overflow: ellipsis;
-        }
-        #author {
-            text-style: italic;
-            color: $text-secondary;
+            column-span: 2;
         }
     }
 
+    &.-narrow {
+        AgentItem {
+            grid-size: 3 2;
+            grid-columns: auto 1fr auto;
+            #name {
+                width: auto;
+            }
+            #type {
+                width: auto;
+                padding-right: 0;
+            }
+            #description {
+                column-span: 3;
+            }
+        }
+        LauncherItem {
+            grid-size: 3 2;
+            grid-columns: 3 auto 1fr;
+            #name {
+                width: auto;
+            }
+            #digit {
+                row-span: 2;
+            }
+            #description {
+                column-span: 2;
+            }
+        }
+    }
+
+    Launcher .no-agents {
+        padding: 1 1 0 1;
+        color: $ui-muted;
+    }
 }
 
 AgentModal {    
@@ -177,7 +152,7 @@ AgentModal {
 
     #container {
         
-        margin: 2 4 1 4;
+        margin: 1 4;
         padding: 0 1 0 0;
         max-width: 100;
         height: auto;
@@ -187,7 +162,8 @@ AgentModal {
             height: auto;
             padding: 0 0 0 0;
             margin: 0 0 1 1;
-            max-height: 20;
+            # Leave room for the actions on a short terminal
+            max-height: 50vh;
             overflow-y: auto;            
             Markdown {                
                 padding: 0 1;

@@ -1,11 +1,11 @@
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import zip_longest
 from pathlib import Path
 from random import shuffle
 from typing import Literal, Self
 
-from textual.binding import Binding
+from textual.binding import ActiveBinding, Binding
 from textual import events
 from textual import work
 from textual import getters
@@ -22,10 +22,8 @@ import toad
 from toad.app import ToadApp
 from toad.screens.base import ToadScreen
 from toad.format_path import format_path
-from toad.pill import pill
 from toad import messages
 from toad.widgets.directory_input import DirectoryInput
-from toad.widgets.mandelbrot import Mandelbrot
 from toad.widgets.condensed_path import CondensedPath
 from toad.widgets.grid_select import GridSelect
 from toad.agent_schema import Agent
@@ -46,6 +44,21 @@ QR = """\
 █ ███ █ ██▄▄▀▀█▀▀██▀█▄██▄
 █ ▀▀▀ █ ██▄▄ ▀  ▄▀ ▄▄█▀ █
 ▀▀▀▀▀▀▀ ▀▀▀  ▀   ▀▀▀▀▀▀▀▀"""
+
+FOOTER_HIDDEN = frozenset(
+    {
+        "cursor_up",
+        "cursor_down",
+        "cursor_left",
+        "cursor_right",
+        "app.focus_next",
+        "app.focus_previous",
+        "quick_launch",
+    }
+)
+"""Actions left out of the Home footer."""
+FOOTER_HIDDEN_NARROW = frozenset({"sessions", "settings"})
+"""Actions left out of the Home footer when it is narrow."""
 
 
 @dataclass
@@ -120,13 +133,17 @@ class DirectoryDisplay(containers.HorizontalGroup):
             self.directory_input.blur()
 
     def compose(self) -> ComposeResult:
-        yield widgets.Label("📁 ")
         yield CondensedPath(self.path, directory=True).data_bind(
             path=DirectoryDisplay.path
         ).with_tooltip("Project directory for new agent sessions (click to edit)")
         yield DirectoryInput(self.path, select_on_focus=True, compact=True).data_bind(
             value=DirectoryDisplay.path
         )
+
+
+def get_description(agent: Agent) -> str:
+    """Get an agent's description on a single line."""
+    return " ".join(agent["description"].split())
 
 
 class AgentItem(containers.VerticalGroup):
@@ -142,12 +159,10 @@ class AgentItem(containers.VerticalGroup):
 
     def compose(self) -> ComposeResult:
         agent = self._agent
-        with containers.Grid():
-            yield widgets.Label(agent["name"], id="name")
-            tag = pill(agent["type"], "$primary-muted 50%", "$text-primary")
-            yield widgets.Label(tag, id="type")
-        yield widgets.Label(agent["author_name"], id="author")
-        yield widgets.Static(agent["description"], id="description")
+        yield widgets.Label(agent["name"], id="name", markup=False)
+        yield widgets.Label(agent["author_name"], id="author", markup=False)
+        yield widgets.Label(agent["type"], id="type", markup=False)
+        yield widgets.Static(get_description(agent), id="description")
 
 
 class LauncherGridSelect(GridSelect):
@@ -251,9 +266,8 @@ class Launcher(containers.VerticalGroup):
         agents = self._agents
         self.set_class(not launcher_agents, "-empty")
         if launcher_agents:
-            with LauncherGridSelect(
-                id="launcher-grid-select", min_column_width=32, max_column_width=32
-            ):
+            yield widgets.Static("Your agents", classes="heading")
+            with LauncherGridSelect(id="launcher-grid-select", single_column=True):
                 for digit, identity in zip_longest(self.DIGITS, launcher_agents):
                     if identity is None:
                         break
@@ -261,7 +275,10 @@ class Launcher(containers.VerticalGroup):
                         yield LauncherItem(digit or "", agents[identity])
 
         if not launcher_agents:
-            yield widgets.Label("Choose your fighter below!", classes="no-agents")
+            yield widgets.Label(
+                "Choose an agent below to add it to your launcher",
+                classes="no-agents",
+            )
 
     def launch_highlighted(self) -> None:
         self.grid_select.action_launch()
@@ -281,13 +298,10 @@ class LauncherItem(containers.VerticalGroup):
 
     def compose(self) -> ComposeResult:
         agent = self._agent
-        with containers.HorizontalGroup():
-            if self._digit:
-                yield widgets.Digits(self._digit)
-            with containers.VerticalGroup():
-                yield widgets.Label(agent["name"], id="name")
-                yield widgets.Label(agent["author_name"], id="author")
-                yield widgets.Static(agent["description"], id="description")
+        yield widgets.Label(self._digit, id="digit")
+        yield widgets.Label(agent["name"], id="name", markup=False)
+        yield widgets.Label(agent["author_name"], id="author", markup=False)
+        yield widgets.Static(get_description(agent), id="description")
 
 
 class AgentGridSelect(GridSelect):
@@ -304,6 +318,22 @@ class AgentGridSelect(GridSelect):
         Binding("space", "launch", "Launch", tooltip="Launch highlighted agent"),
     ]
     BINDING_GROUP_TITLE = "Agent Select"
+
+    def action_cursor_down(self) -> None:
+        super().action_cursor_down()
+        self.reveal_end()
+
+    def action_cursor_right(self) -> None:
+        super().action_cursor_right()
+        self.reveal_end()
+
+    def reveal_end(self) -> None:
+        """Scroll to the credits, which cannot take focus, from the last agent."""
+        if self.highlighted == len(self.children) - 1 and isinstance(
+            self.screen, StoreScreen
+        ):
+            if self is self.screen.query(GridSelect).last():
+                self.screen.container.scroll_end(animate=False)
 
     def action_launch(self) -> None:
         if self.highlighted is None:
@@ -375,47 +405,49 @@ class StoreScreen(ToadScreen):
         self.project_dir = self.app.project_dir
 
     @property
+    def active_bindings(self) -> dict[str, ActiveBinding]:
+        """Keep low-use keys out of the footer. The help panel lists hidden keys."""
+        hidden = FOOTER_HIDDEN | (
+            FOOTER_HIDDEN_NARROW if self.has_class("-narrow") else frozenset()
+        )
+        return {
+            key: active._replace(binding=replace(active.binding, show=False))
+            if active.binding.action in hidden
+            else active
+            for key, active in super().active_bindings.items()
+        }
+
+    def on_resize(self) -> None:
+        self.call_after_refresh(self.refresh_bindings)
+
+    @property
     def agents(self) -> dict[str, Agent]:
         return self._agents
 
     def compose(self) -> ComposeResult:
-        with containers.VerticalGroup(id="title-container"):
-            with containers.Grid(id="title-grid"):
-                yield Mandelbrot()
-                yield widgets.Label(self.get_info(), id="info")
-        yield DirectoryDisplay(self.project_dir).data_bind(
-            project_dir=StoreScreen.project_dir
-        )
+        with containers.HorizontalGroup(id="header"):
+            yield widgets.Label(self.get_info(), id="info")
+            yield DirectoryDisplay(self.project_dir).data_bind(
+                project_dir=StoreScreen.project_dir
+            )
         yield Container(id="container", can_focus=False)
         yield widgets.Footer()
 
     def get_info(self) -> Content:
-        toad_version = toad.get_version()
-        content = Content.assemble(
-            Content.from_markup("🐸 Toad"),
-            pill(f"v{toad_version}", "$primary-muted", "$text-primary"),
-            ("\nThe universal interface for AI in your terminal", "$text-success"),
-            (
-                "\nSoftware lovingly crafted by hand (with a dash of AI) in Edinburgh, Scotland",
-                "dim",
-            ),
-            "\n",
-            (
-                Content.from_markup(
-                    "\nClick and hold to zoom the fractal, [b dim]ctrl+click[/] to zoom out."
-                )
-            ),
-            "\n\n",
-            (
-                Content.from_markup(
-                    "[dim]Code: [@click=screen.url('https://github.com/batrachianai/toad')]Repository[/] • "
-                    "Bugs: [@click=screen.url('https://github.com/batrachianai/toad/discussions')]Discussions[/] • "
-                    "Sponsor: [@click=screen.url('https://github.com/sponsors/willmcgugan')]@willmcgugan[/]"
-                )
-            ),
+        return Content.assemble(
+            ("Toad", "bold"), "  ", (f"v{toad.get_version()}", "$ui-muted")
         )
 
-        return content
+    def get_credits(self) -> Content:
+        return Content.assemble(
+            "The universal interface for AI in your terminal\n",
+            "Software lovingly crafted by hand (with a dash of AI) in Edinburgh, Scotland\n",
+            Content.from_markup(
+                "Code: [@click=screen.url('https://github.com/batrachianai/toad')]Repository[/] • "
+                "Bugs: [@click=screen.url('https://github.com/batrachianai/toad/discussions')]Discussions[/] • "
+                "Sponsor: [@click=screen.url('https://github.com/sponsors/willmcgugan')]@willmcgugan[/]"
+            ),
+        )
 
     def action_url(self, url: str) -> None:
         import webbrowser
@@ -438,15 +470,12 @@ class StoreScreen(ToadScreen):
         shuffle(recommended_agents)
         if recommended_agents:
             with containers.VerticalGroup(id="sponsored-agents", classes="recommended"):
-                yield widgets.Static(
-                    "[$text-warning u]Recommended[/] [$text-secondary 100% i]Best of the bunch",
-                    classes="heading",
-                )
-                with AgentGridSelect(classes="agents-picker", min_column_width=40):
+                yield widgets.Static("Recommended", classes="heading")
+                with AgentGridSelect(classes="agents-picker", single_column=True):
                     for agent in recommended_agents:
                         yield AgentItem(agent)
                     yield widgets.Static(
-                        "[$text-warning]Your agent here[/] — support development of Toad by [@click=screen.url('https://github.com/sponsors/willmcgugan')]sponsoring[/] this project",
+                        "Your agent here: support development of Toad by [@click=screen.url('https://github.com/sponsors/willmcgugan')]sponsoring[/] this project",
                         classes="sponsor-me",
                     )
 
@@ -454,25 +483,21 @@ class StoreScreen(ToadScreen):
             agent for agent in ordered_agents if agent["type"] in {"chat", "assistant"}
         ]
         if chat_bots:
-            yield widgets.Static(
-                "[$text-warning u]Chat & Assistants[/] [$text-secondary 100% i]Biddi-biddi-biddi",
-                classes="heading",
-            )
+            yield widgets.Static("Chat and assistants", classes="heading")
             with containers.VerticalGroup():
-                with AgentGridSelect(classes="agents-picker", min_column_width=40):
+                with AgentGridSelect(classes="agents-picker", single_column=True):
                     for agent in chat_bots:
                         yield AgentItem(agent)
 
         coding_agents = [agent for agent in ordered_agents if agent["type"] == "coding"]
         if coding_agents:
-            yield widgets.Static(
-                "[$text-warning u]Coding agents[/] [$text-secondary i]Build software with AI",
-                classes="heading",
-            )
+            yield widgets.Static("Coding agents", classes="heading")
             with containers.VerticalGroup():
-                with AgentGridSelect(classes="agents-picker", min_column_width=40):
+                with AgentGridSelect(classes="agents-picker", single_column=True):
                     for agent in coding_agents:
                         yield AgentItem(agent)
+
+        yield widgets.Static(self.get_credits(), id="credits")
 
     def move_focus(self, direction: Literal[-1] | Literal[+1]) -> None:
         if isinstance(self.focused, GridSelect):
@@ -485,6 +510,8 @@ class StoreScreen(ToadScreen):
                 else:
                     new_focus.highlight_first()
                 new_focus.focus(scroll_visible=False)
+                if direction == -1 and isinstance(new_focus, AgentGridSelect):
+                    new_focus.reveal_end()
 
     @on(GridSelect.LeaveUp)
     def on_grid_select_leave_up(self, event: GridSelect.LeaveUp):

@@ -7,7 +7,7 @@ from pathlib import Path
 import platform
 import json
 from time import monotonic
-from typing import Any, Callable, ClassVar, TYPE_CHECKING
+from typing import Any, Callable, ClassVar, Iterable, TYPE_CHECKING
 
 from rich import terminal_theme
 
@@ -15,7 +15,7 @@ from textual import on, work
 from textual.binding import Binding, BindingType
 from textual.content import Content
 from textual.reactive import var, reactive
-from textual.app import App
+from textual.app import App, SystemCommand
 from textual import events
 from textual.signal import Signal
 from textual.timer import Timer
@@ -31,6 +31,7 @@ from toad.settings_schema import SCHEMA
 from toad.version import VersionMeta
 from toad import paths
 from toad import atomic
+from toad.screens.base import ToadScreen
 from toad.ui_tokens import get_tokens
 from toad.session_tracker import SessionTracker, SessionDetails
 
@@ -315,6 +316,19 @@ class ToadApp(App, inherit_bindings=False):
     def get_css_variables(self) -> dict[str, str]:
         variables = super().get_css_variables()
         return {**variables, **get_tokens(variables)}
+
+    def get_system_commands(self, screen: Screen) -> Iterable[SystemCommand]:
+        yield from super().get_system_commands(screen)
+        # Approval screens do not use this base class
+        if isinstance(screen, ToadScreen):
+            yield SystemCommand(
+                "Fractal", "Explore the Mandelbrot set", self.show_fractal
+            )
+
+    def show_fractal(self) -> None:
+        from toad.screens.fractal_modal import FractalModal
+
+        self.push_screen(FractalModal())
 
     @property
     def config_path(self) -> Path:

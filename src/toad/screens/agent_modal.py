@@ -34,6 +34,18 @@ def _is_acp_installed(agent: Agent) -> bool:
     return shutil.which(os.path.expanduser(argv[0])) is not None
 
 
+def _get_description(agent: Agent) -> str:
+    """Get the help text, with the full description under its title if missing."""
+    description = " ".join(Content.from_markup(agent["description"]).plain.split())
+    help = agent["help"].strip()
+    if description.rstrip(".") in " ".join(help.split()):
+        return help
+    title, newline, body = help.partition("\n")
+    if not title.startswith("# "):
+        return f"{description}\n\n{help}"
+    return f"{title}\n\n{description}\n{newline}{body}"
+
+
 class DescriptionContainer(containers.VerticalScroll):
     def allow_focus(self) -> bool:
         """Focus only if it can be scrolled."""
@@ -82,7 +94,7 @@ class AgentModal(ToadModal):
 
         with containers.Vertical(id="container"):
             with DescriptionContainer(id="description-container"):
-                yield widgets.Markdown(agent["help"], id="description")
+                yield widgets.Markdown(_get_description(agent), id="description")
             with containers.VerticalGroup():
                 if "install_acp" in commands and not _is_acp_installed(agent):
                     yield widgets.Static(
