@@ -11,43 +11,45 @@ author_url = "https://www.openai.com/"
 publisher_name = "Will McGugan"
 publisher_url = "https://willmcgugan.github.io/"
 type = "coding"
-description = "Lightweight coding agent by OpenAI that runs in your terminal with native ACP support."
+description = "Lightweight coding agent by OpenAI that runs in your terminal via the Codex ACP adapter."
 tags = []
-run_command."*" = "npx @zed-industries/codex-acp"
+run_command."*" = "codex-acp"
 
 help = '''
 # Codex CLI
 
 **Lightweight coding agent that runs in your terminal**
 
-Codex CLI is OpenAI's terminal-based coding agent with built-in support for the Agent Client Protocol.
+Codex CLI is OpenAI's terminal-based coding agent with Agent Client Protocol (ACP) support via `@agentclientprotocol/codex-acp`.
 
 ## Features
 
-- **Agent Client Protocol (ACP)**: Native ACP support for seamless editor integration
-- **Zed Integration**: Built-in support in Zed IDE (v0.208+)
+- **Agent Client Protocol (ACP)**: Connects via `codex-acp` over stdio
+- **ChatGPT and API auth**: Sign in beforehand with `codex login` (ChatGPT subscription) or configure an OpenAI API key
 - **Terminal-First**: Designed for developers who live in the command line
-
-## ACP Integration
-
-Codex works out-of-the-box with ACP-compatible editors:
-- Zed: Open agent panel (cmd-?/ctrl-?) and start a new Codex thread
-- Other ACP clients: Use the `codex-acp` command
 
 ## Installation
 
-Install globally via npm or Homebrew:
-- npm: `npm i -g @openai/codex`
-- Homebrew: `brew install --cask codex`
+Install Codex CLI and the required ACP adapter globally via npm:
+- `npm install -g @openai/codex @agentclientprotocol/codex-acp`
 
-For ACP adapter (used by editors): Install from https://github.com/zed-industries/codex-acp/releases
+If you already have Codex CLI installed via Homebrew (`brew install --cask codex`), install the ACP adapter:
+- `npm install -g @agentclientprotocol/codex-acp`
 
 ---
 
 **GitHub**: https://github.com/openai/codex  
-**ACP Adapter**: https://github.com/zed-industries/codex-acp
+**ACP Adapter**: https://github.com/agentclientprotocol/codex-acp
 '''
 
 [actions."*".install]
-command = "npm install -g @openai/codex"
-description = "Install Codex CLI"
+command = "npm install -g @openai/codex @agentclientprotocol/codex-acp"
+description = "Install Codex CLI + ACP adapter"
+
+[actions."*".install_acp]
+command = "npm install -g @agentclientprotocol/codex-acp"
+description = "Install Codex ACP adapter only (Codex already installed)"
+
+[actions."*".login]
+command = "codex login"
+description = "Sign in to Codex (run once)"
