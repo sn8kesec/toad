@@ -707,9 +707,13 @@ class ToadApp(App, inherit_bindings=False):
 
     def _handle_exception(self, error: Exception) -> None:
         if self.crash_report_path is None:
-            from toad import crash_report
+            try:
+                from toad import crash_report
 
-            self.crash_report_path = crash_report.write(error)
+                self.crash_report_path = crash_report.write(error)
+            except Exception:
+                # The original error must still be handled
+                pass
         super()._handle_exception(error)
 
     def run_on_exit(self):

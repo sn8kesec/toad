@@ -12,6 +12,7 @@ A step is an object with one key:
 - `fill`: send a message chunk with this many characters
 - `sleep`: wait for a number of seconds
 - `stderr`: write to stderr
+- `touch`: create a file
 - `exit`: exit with a return code
 - `log`: replay the agent messages of a Toad log, as `{"path": ..., "delay": ...}`
 """
@@ -76,6 +77,8 @@ def run_steps(steps: list[dict], request_id: int) -> None:
                 time.sleep(value)
             case "stderr":
                 sys.stderr.write(value)
+            case "touch":
+                open(value, "w").close()
             case "exit":
                 sys.exit(value)
             case "log":

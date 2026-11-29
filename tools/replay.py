@@ -98,6 +98,8 @@ async def replay(directory: Path, log: Path, delay: float) -> dict[str, float]:
         duration = perf_counter() - start
         beat_task.cancel()
 
+    if not delays:
+        raise SystemExit("the replay was too short to measure")
     delays.sort()
     blocked = sum(delay for delay in delays if delay > BLOCKED)
     return {
@@ -120,12 +122,14 @@ def main() -> None:
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--delay", type=float, default=0.03)
     args = parser.parse_args()
+    if args.runs < 1:
+        parser.error("--runs must be 1 or more")
 
     with tempfile.TemporaryDirectory(prefix="toad-replay-") as temporary:
         root = Path(temporary)
         for kind in ("CONFIG", "DATA", "STATE", "CACHE"):
             os.environ[f"XDG_{kind}_HOME"] = str(root / kind.lower())
-        stub_side_effects("replay")
+        stub_side_effects()
         log = args.log
         if log is None:
             log = root / "synthetic.txt"
