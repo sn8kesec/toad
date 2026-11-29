@@ -114,6 +114,9 @@ Conversation {
             }
             AgentThought {
                 border-title-color: auto 62%;
+                &:focus {
+                    border-title-color: $ui-focus;
+                }
             }
             UserInput, ShellResult, AgentResponse MarkdownFence {
                 background: $background;

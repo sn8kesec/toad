@@ -8,6 +8,7 @@ import pytest
 from textual.color import Color
 from textual.content import Content
 from textual.geometry import Spacing
+from textual.visual import RenderOptions
 from textual.widgets import Collapsible, Footer, Static
 
 from toad.session_tracker import SessionDetails
@@ -280,6 +281,39 @@ def test_thought_keeps_its_geometry_when_focused(project):
         assert (thought.region, thought.content_region) == before[:2]
         # Focus is visible
         assert thought.styles.border_left != before[2]
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_thought_title_shows_focus_in_light_column(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        assert conversation.has_class("-column")
+        thought = await conversation.post(AgentThought("Checking"))
+        await pilot.pause(0.1)
+        before = thought.styles.border_title_color
+        thought.focus()
+        await pilot.pause(0.1)
+        focus = Color.parse(pilot.app.get_css_variables()["ui-focus"])
+        assert thought.styles.border_title_color == focus != before
+
+    drive(make_app(project, mode=None, theme="textual-light"), steps)
+
+
+@pytest.mark.parametrize("width", [4, 7, 8, 9, 10, 20])
+def test_failed_label_has_priority_on_narrow_rows(project, width):
+    async def steps(pilot) -> None:
+        call = await pilot.app.screen.conversation.post(tool_call("failed"))
+        await pilot.pause(0.1)
+        row = call.tool_call_header_content
+        style = call.visual_style
+        height = row.get_height({}, width)
+        strips = row.render_strips(
+            width, height, style, RenderOptions(lambda _: style, {})
+        )
+        assert strips and all(strip.cell_length == width for strip in strips)
+        if width >= 7:
+            assert "failed" in strips[0].text
 
     drive(make_app(project, mode=None), steps)
 
@@ -605,7 +639,7 @@ def test_no_emoji_on_screen(project, theme, size):
             await conversation.post(tool_call(status, call_id=f"call-{status}"))
         await pilot.pause(0.2)
         # The cursor rail is drawn with a half block
-        assert not set(EMOJI) - {"▌"} & set(screen_text(app))
+        assert not (set(EMOJI) - {"▌"}) & set(screen_text(app))
 
     settings = {} if theme.startswith("ansi") else {"theme": theme}
     drive(make_app(project, mode=None, **settings), steps, size)
@@ -624,3 +658,24 @@ def test_request_shows_command_in_full(project):
         assert question.region.width > 70
 
     drive(make_app(project, mode=None), steps, (80, 24))
+
+
+@pytest.mark.parametrize("size", [(99, 30), (80, 24)])
+def test_request_closes_open_sidebar_overlay(project, size):
+    async def steps(pilot) -> None:
+        screen = pilot.app.screen
+        conversation = screen.conversation
+        side_bar = screen.query_one(SideBar)
+        await wait_for(pilot, lambda: conversation.prompt.has_focus_within)
+        await pilot.press("ctrl+b")
+        await wait_for(pilot, lambda: side_bar.region.x == 0)
+        request(conversation, TEXT_CONTENT, "execute")
+        question = conversation.prompt.query_one(Question)
+        await wait_for(pilot, lambda: question.display and question.has_focus)
+        await wait_for(pilot, lambda: side_bar.region.right <= 0)
+        await pilot.pause(0.2)
+        text = screen_text(pilot.app)
+        for shown in ("rm -rf build", *(option.text for option in PERMISSION_OPTIONS)):
+            assert shown in text
+
+    drive(make_app(project, mode=None), steps, size)

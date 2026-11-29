@@ -63,16 +63,20 @@ class StatusRow(Visual):
     def _title_width(self, width: int) -> int:
         if not self.status:
             return width
-        return max(1, width - self.status.cell_length - 1)
+        return width - self.status.cell_length - 1
 
     def render_strips(
         self, width: int, height: int | None, style: Style, options: RenderOptions
     ) -> list[Strip]:
+        rich_style = style.rich_style
+        if self.status and width <= self.status.cell_length + 1:
+            # No room for both
+            strips = self.status.render_strips(width, 1, style, options)
+            return [line.adjust_cell_length(width, rich_style) for line in strips]
         title_width = self._title_width(width)
         strips = self.title.render_strips(title_width, height, style, options)
-        if not self.status:
+        if not self.status or not strips:
             return strips
-        rich_style = style.rich_style
         status = self.status.render_strips(
             self.status.cell_length, 1, style, options
         )
@@ -84,6 +88,8 @@ class StatusRow(Visual):
         return container_width
 
     def get_height(self, rules: RulesMap, width: int) -> int:
+        if self.status and width <= self.status.cell_length + 1:
+            return 1
         return self.title.get_height(rules, self._title_width(width))
 
 
