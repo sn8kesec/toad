@@ -334,10 +334,6 @@ See on-screen instructions for details.
             self.move_cursor(location, select=select)
 
     async def action_tab_complete(self) -> None:
-        prompt = self.query_ancestor(Prompt)
-        if prompt.request is not None:
-            prompt.action_focus_request()
-            return
         if not self.shell_mode:
             return
 
@@ -454,7 +450,7 @@ class Prompt(containers.VerticalGroup):
 
     BINDINGS = [
         Binding("escape", "dismiss", "Dismiss", show=False),
-        Binding("tab", "focus_request", "Answer request", show=False),
+        Binding("shift+tab", "focus_request", "Answer request", show=False),
     ]
 
     PROMPT_NULL = " "
@@ -528,7 +524,7 @@ class Prompt(containers.VerticalGroup):
             self.call_later(self.path_search.refresh_paths)
 
     def ask(self, ask: Ask) -> None:
-        """Replace the textarea prompt with a menu of options.
+        """Show a request above the text prompt, or queue it behind the one on display.
 
         Args:
             ask: An `Ask` instance which contains a question and responses.
@@ -558,9 +554,9 @@ class Prompt(containers.VerticalGroup):
         if question.has_focus:
             question.border_subtitle = "esc back to the prompt"
         elif ask.review is not None:
-            question.border_subtitle = "tab review changes"
+            question.border_subtitle = "shift+tab review changes"
         else:
-            question.border_subtitle = "tab answer"
+            question.border_subtitle = "shift+tab answer"
 
     @on(events.DescendantFocus, "Question")
     @on(events.DescendantBlur, "Question")
@@ -568,11 +564,15 @@ class Prompt(containers.VerticalGroup):
         self.call_after_refresh(self._update_request_titles)
 
     def action_focus_request(self) -> None:
-        """Move to the request on display. This is the only way it gets the keyboard."""
+        """Move to the request on display, or back to the draft.
+
+        A request never takes the keyboard. The user gives it, with this key or
+        by moving focus to it. The key is not one used to edit a draft.
+        """
         if (ask := self.request) is None:
             raise SkipAction()
         if self.question.has_focus:
-            self.prompt_text_area.focus()
+            self._focus_draft()
         elif ask.review is not None:
             ask.review(ask)
         else:
@@ -598,31 +598,64 @@ class Prompt(containers.VerticalGroup):
             ask.callback(answer)
         self.set_timer(0.3, lambda: self._next_request(ask_id))
 
+    def _focus_draft(self) -> None:
+        """Move the keyboard to the draft before anything else can happen.
+
+        `Widget.focus` moves focus later, which would let a key in transit reach
+        the next request.
+        """
+        self.screen.set_focus(self.prompt_text_area)
+
     def _next_request(self, ask_id: int) -> None:
         """Replace an answered request with the next in the queue."""
         if self._ask is None or self._ask.id != ask_id:
             return
         if self.question.has_focus:
             # The next request does not inherit the keyboard
-            self.prompt_text_area.focus()
+            self._focus_draft()
         self._ask = self.ask_queue.pop(0) if self.ask_queue else None
         self.app.terminal_alert(False)
+
+    def cancel_request(self, ask_id: int) -> None:
+        """Cancel one request, on display or in the queue."""
+        for ask in self.ask_queue:
+            if ask.id == ask_id:
+                self.ask_queue.remove(ask)
+                self.app.terminal_alert(False)
+                self._settle(ask)
+                self._update_request_titles()
+                return
+        ask = self._ask
+        if ask is not None and ask.id == ask_id:
+            self._settle(ask)
+            self._close_review(ask)
+            self._next_request(ask_id)
 
     def cancel_requests(self) -> None:
         """Cancel every open request, such as when the turn or the agent ends."""
         asks = [ask for ask in (self._ask, *self.ask_queue) if ask is not None]
         self.ask_queue.clear()
+        # Every request is settled before any screen is touched
         for ask in asks:
             self.app.terminal_alert(False)
-            if ask.screen is not None:
-                ask.screen.dismiss(None)
-            if not ask.answered:
-                ask.answered = True
-                if ask.callback is not None:
-                    ask.callback(None)
+            self._settle(ask)
         if self.question.has_focus:
-            self.prompt_text_area.focus()
+            self._focus_draft()
         self._ask = None
+        for ask in asks:
+            self._close_review(ask)
+
+    def _settle(self, ask: Ask) -> None:
+        """Cancel a request, if it has no answer yet."""
+        if not ask.answered:
+            ask.answered = True
+            if ask.callback is not None:
+                ask.callback(None)
+
+    def _close_review(self, ask: Ask) -> None:
+        if (screen := ask.screen) is not None:
+            # Closes at once if it is the current screen, or when it next is
+            screen.close(None)
 
     @on(events.Click, "ModeInfo")
     def on_click(self):
@@ -849,7 +882,7 @@ class Prompt(containers.VerticalGroup):
     def action_dismiss(self) -> None:
         if self.question.has_focus:
             # Back to the draft. The request stays open.
-            self.prompt_text_area.focus()
+            self._focus_draft()
             return
         if self.prompt_text_area.suggestion:
             self.prompt_text_area.suggestion = ""

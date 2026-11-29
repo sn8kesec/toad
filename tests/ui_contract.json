@@ -22,7 +22,7 @@
   "toad.widgets.path_search.PathSearch": [["up", "cursor_up", true, false], ["down", "cursor_down", true, false], ["enter", "submit", true, false], ["escape", "dismiss", true, false], ["tab", "switch_picker", true, false]],
   "toad.widgets.project_directory_tree.ProjectDirectoryTree": [["ctrl+c", "dismiss", false, false], ["ctrl+r", "refresh", false, false]],
   "toad.widgets.prompt.ModeSwitcher": [["escape", "dismiss", false, false]],
-  "toad.widgets.prompt.Prompt": [["escape", "dismiss", false, false], ["tab", "focus_request", false, false]],
+  "toad.widgets.prompt.Prompt": [["escape", "dismiss", false, false], ["shift+tab", "focus_request", false, false]],
   "toad.widgets.prompt.PromptTextArea": [["enter", "submit", true, false], ["ctrl+j", "newline", false, false], ["shift+enter", "newline", false, false], ["ctrl+j", "multiline_submit", false, false], ["shift+enter", "multiline_submit", false, false], ["tab", "tab_complete", true, false]],
   "toad.widgets.question.Question": [["up", "selection_up", false, false], ["down", "selection_down", false, false], ["enter", "select", false, false], ["a", "select_kind(('allow_once', 'allow'))", false, false], ["A", "select_kind('allow_always')", false, false], ["r", "select_kind(('reject_once', 'reject'))", false, false], ["R", "select_kind('reject_always')", false, false]],
   "toad.widgets.side_bar.SideBar": [["escape", "dismiss", false, false]],

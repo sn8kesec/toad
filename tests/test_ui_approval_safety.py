@@ -96,9 +96,9 @@ def test_escape_returns_to_the_draft(project):
         await pilot.pause(0.2)
         assert not future.done() and prompt.request is not None
         # Tab goes back and forth
-        await pilot.press("tab")
+        await pilot.press("shift+tab")
         await wait_for(pilot, lambda: question.has_focus)
-        await pilot.press("tab")
+        await pilot.press("shift+tab")
         await wait_for(pilot, lambda: prompt.prompt_text_area.has_focus)
         assert not future.done()
 
@@ -150,7 +150,7 @@ def test_request_in_a_background_session_waits(project):
         future = request(background, TEXT_CONTENT, "execute")
         await wait_for(pilot, lambda: background.prompt.request is not None)
         await pilot.pause(0.5)
-        await pilot.press("a", "enter", "tab", "a", "enter")
+        await pilot.press("a", "enter", "shift+tab", "a", "enter")
         await pilot.pause(0.5)
         assert not future.done()
         assert foreground.prompt.request is None
@@ -175,7 +175,7 @@ def test_no_answer_before_the_changes_are_shown(project, monkeypatch):
         future = request(conversation, diff_content(), "edit")
         await wait_for(pilot, lambda: conversation.prompt.request is not None)
         await pilot.pause()
-        await pilot.press("tab")
+        await pilot.press("shift+tab")
         await wait_for(pilot, lambda: isinstance(pilot.app.screen, PermissionsScreen))
         screen = pilot.app.screen
         await pilot.pause(0.3)
@@ -230,7 +230,7 @@ def test_agent_failure_cancels_open_requests(project, content, kind):
         await wait_for(pilot, lambda: prompt.prompt_text_area.has_focus)
         assert prompt.request is None and not prompt.query_one(Question).display
         # A late key answers nothing
-        await pilot.press("tab", "a")
+        await pilot.press("shift+tab", "a")
         await pilot.pause(0.5)
         assert prompt.request is None
 
@@ -369,3 +369,190 @@ def test_request_that_cannot_be_shown_is_cancelled(tmp_path, options, accept):
         )
 
     assert asyncio.run(run()) == {"outcome": {"outcome": "cancelled"}}
+
+
+# --- Races found in review ------------------------------------------------------
+
+
+def test_tab_in_shell_mode_leaves_the_request_alone(project):
+    """Tab completes a path. It does not move to a request."""
+    (project / "notes.txt").write_text("")
+
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        prompt = conversation.prompt
+        await wait_for(pilot, lambda: prompt.prompt_text_area.has_focus)
+        await type_draft(pilot, "!cat no")
+        future = request(conversation, TEXT_CONTENT, "execute")
+        await wait_for(pilot, lambda: prompt.request is not None)
+        await pilot.pause(0.3)
+        await pilot.press("tab")
+        await wait_for(pilot, lambda: prompt.text.strip() == "cat notes.txt")
+        assert prompt.prompt_text_area.has_focus
+        prompt.prompt_text_area.agent_ready = True
+        await pilot.press("enter")
+        await pilot.pause(0.5)
+        assert not future.done()
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_tab_in_a_prompt_leaves_the_request_alone(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        prompt = conversation.prompt
+        await wait_for(pilot, lambda: prompt.prompt_text_area.has_focus)
+        future = request(conversation, TEXT_CONTENT, "execute")
+        await wait_for(pilot, lambda: prompt.request is not None)
+        await pilot.pause(0.3)
+        await pilot.press("tab", "a", "enter")
+        await pilot.pause(0.5)
+        assert not future.done()
+        assert not prompt.query_one(Question).has_focus
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_two_presses_open_one_review(project):
+    async def steps(pilot) -> None:
+        app = pilot.app
+        conversation = app.screen.conversation
+        future = request(conversation, diff_content(), "edit")
+        await wait_for(pilot, lambda: conversation.prompt.request is not None)
+        await pilot.pause()
+        ask = conversation.prompt.request
+        conversation.call_later(ask.review, ask)
+        conversation.call_later(ask.review, ask)
+        await wait_for(pilot, lambda: isinstance(app.screen, PermissionsScreen))
+        await wait_for(pilot, lambda: app.screen.ready)
+        screens = [s for s in app.screen_stack if isinstance(s, PermissionsScreen)]
+        assert len(screens) == 1
+        await pilot.press("a")
+        await wait_for(pilot, future.done)
+        # Counts at once, before the screen closes
+        assert future.result().id == "allow"
+        await wait_for(pilot, lambda: not isinstance(app.screen, PermissionsScreen))
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_agent_failure_with_a_review_in_the_background(project):
+    """Requests are settled, and the screen the user is on stays."""
+
+    async def steps(pilot) -> None:
+        app = pilot.app
+        background = app.screen.conversation
+        background_mode = app.current_mode
+        futures = [request(background, diff_content(), "edit") for _ in range(2)]
+        await wait_for_diff(pilot)
+        review = app.screen
+        await app.new_session_screen(app.get_main_screen)
+        await wait_for(pilot, lambda: app.current_mode != background_mode)
+        await pilot.pause(0.3)
+        foreground = app.screen
+        background.post_message(AgentFail("gone"))
+        await wait_for(pilot, lambda: all(future.done() for future in futures))
+        assert [future.result() for future in futures] == [None, None]
+        await pilot.pause(0.5)
+        assert app.screen is foreground
+        # The review closes when its session is next on screen
+        await app.switch_mode(background_mode)
+        await wait_for(pilot, lambda: not isinstance(app.screen, PermissionsScreen))
+        assert review not in app.screen_stack
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_request_during_a_cancel_is_cancelled(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        conversation._cancelling = True
+        future = request(conversation, TEXT_CONTENT, "execute")
+        await wait_for(pilot, future.done)
+        assert future.result() is None and conversation.prompt.request is None
+        # The next turn asks as usual
+        await conversation.agent_turn_over("cancelled")
+        future = request(conversation, TEXT_CONTENT, "execute")
+        await wait_for(pilot, lambda: conversation.prompt.request is not None)
+        assert not future.done()
+
+    drive(make_app(project, mode=None), steps)
+
+
+@pytest.mark.parametrize("content, kind", CONTENTS)
+def test_dropped_request_leaves_no_card(project, content, kind):
+    """The agent stops waiting, such as when it exits. No key is pressed."""
+
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        prompt = conversation.prompt
+        first = request(conversation, content, kind)
+        second = request(conversation, TEXT_CONTENT, "execute")
+        await wait_for(pilot, lambda: len(prompt.ask_queue) == 1)
+        if kind == "edit":
+            await wait_for_diff(pilot)
+        first.cancel()
+        await wait_for(
+            pilot, lambda: not isinstance(pilot.app.screen, PermissionsScreen)
+        )
+        await wait_for(
+            pilot, lambda: prompt.request is not None and not prompt.ask_queue
+        )
+        await wait_for(pilot, lambda: prompt.request.options != [])
+        assert not second.done()
+        second.cancel()
+        await wait_for(pilot, lambda: prompt.request is None)
+        assert not prompt.query_one(Question).display
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_turn_end_cancels_a_request_left_open(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        future = request(conversation, TEXT_CONTENT, "execute")
+        await wait_for(pilot, lambda: conversation.prompt.request is not None)
+        await conversation.agent_turn_over("end_turn")
+        await wait_for(pilot, future.done)
+        assert future.result() is None
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_closing_a_session_settles_its_requests(project):
+    async def steps(pilot) -> None:
+        app = pilot.app
+        first = app.screen.conversation
+        first_mode = app.current_mode
+        futures = [request(first, TEXT_CONTENT, "execute") for _ in range(2)]
+        await wait_for(pilot, lambda: len(first.prompt.ask_queue) == 1)
+        first._open_permissions  # held by the conversation, not only the prompt
+        await app.new_session_screen(app.get_main_screen)
+        await wait_for(pilot, lambda: app.current_mode != first_mode)
+        app.session_tracker.close_session(first_mode)
+        await app.remove_mode(first_mode)
+        await wait_for(pilot, lambda: all(future.done() for future in futures))
+        assert [future.result() for future in futures] == [None, None]
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_reject_from_the_card_reaches_the_agent(project, tmp_path):
+    """The option the user chose is the option id the agent receives."""
+
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        agent = make_agent(tmp_path, conversation)
+        task = asyncio.create_task(
+            agent.rpc_request_permission(
+                "session", WIRE_OPTIONS, {**TOOL_CALL, "content": TEXT_CONTENT}
+            )
+        )
+        question = conversation.prompt.query_one(Question)
+        await focus_request(pilot, question)
+        await pilot.press("r")
+        assert await asyncio.wait_for(task, 5) == {
+            "outcome": {"outcome": "selected", "optionId": "no-1"}
+        }
+
+    drive(make_app(project, mode=None), steps)

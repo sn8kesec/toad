@@ -662,18 +662,18 @@ def test_dangerous_shell_command_is_highlighted(project):
 
 
 async def focus_request(pilot, question) -> None:
-    """Move to a request. It shows without the keyboard, and tab moves to it."""
+    """Move to a request. It shows without the keyboard, and shift+tab moves to it."""
     await wait_for(pilot, lambda: question.display)
     await pilot.pause()
     assert not question.has_focus
-    await pilot.press("tab")
+    await pilot.press("shift+tab")
     await wait_for(pilot, lambda: question.has_focus)
 
 
 async def wait_for_diff(pilot) -> None:
     """Open the permission screen, and wait for it to accept an answer.
 
-    A request for changes shows without the keyboard, and tab opens its screen.
+    A request for changes shows without the keyboard, and shift+tab opens its screen.
     """
     prompt = pilot.app.screen.conversation.prompt
     await wait_for(
@@ -682,7 +682,7 @@ async def wait_for_diff(pilot) -> None:
     await pilot.pause()
     assert not isinstance(pilot.app.screen, PermissionsScreen)
     assert prompt.prompt_text_area.has_focus
-    await pilot.press("tab")
+    await pilot.press("shift+tab")
     await wait_for(pilot, lambda: isinstance(pilot.app.screen, PermissionsScreen))
     await wait_for(pilot, lambda: pilot.app.screen.ready)
     await wait_for(pilot, lambda: pilot.app.screen.query("DiffView"))

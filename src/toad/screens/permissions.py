@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Any, Callable
 
 from textual import work, on
 from textual.app import ComposeResult
@@ -182,6 +183,7 @@ class PermissionsScreen(ToadScreen[Answer | None]):
         agent_name: str = "The Agent",
         *,
         project_path: Path | None = None,
+        on_answer: Callable[[Answer], Any] | None = None,
         name: str | None = None,
         id: str | None = None,
         classes: str | None = None,
@@ -193,6 +195,8 @@ class PermissionsScreen(ToadScreen[Answer | None]):
             diffs: List of diffs to display, tuples of (PATH1, PATH2, SOURCE1, SOURCE2)
             agent_name: Name of the agent.
             project_path: Project directory, used to show relative paths.
+            on_answer: Called with the answer as soon as it is given, which may be
+                before the screen can close.
             name: Textual name attribute.
             id: Textual id attribute.
             classe: Textual classes.
@@ -202,6 +206,9 @@ class PermissionsScreen(ToadScreen[Answer | None]):
         self.diffs = diffs
         self.agent_name = agent_name
         self.project_path = project_path
+        self.on_answer = on_answer
+        self._close_requested = False
+        self._close_result: Answer | None = None
 
     def get_diff_type(self) -> str:
         app = self.app
@@ -243,7 +250,34 @@ class PermissionsScreen(ToadScreen[Answer | None]):
 
     def action_later(self) -> None:
         """Close without an answer. The request stays open."""
-        self.dismiss(None)
+        self.close(None)
+
+    def close(self, result: Answer | None) -> None:
+        """Close the screen now if it is the current screen, or when it next is.
+
+        Another screen may cover this one, or its session may be in the background.
+        Dismissing it then would close the wrong screen.
+        """
+        if not self._close_requested:
+            self._close_requested = True
+            self._close_result = result
+        if self.is_attached and self._is_top:
+            self.dismiss(self._close_result)
+
+    @property
+    def _is_top(self) -> bool:
+        """Is this the screen that a dismiss would close?"""
+        from textual.app import ScreenStackError
+
+        try:
+            return self.app.screen is self
+        except ScreenStackError:
+            return False
+
+    def _on_screen_resume(self, event) -> None:
+        super()._on_screen_resume(event)
+        if self._close_requested:
+            self.call_later(self.close, self._close_result)
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action == "select_kind":
@@ -313,14 +347,12 @@ class PermissionsScreen(ToadScreen[Answer | None]):
 
     @on(Question.Answer)
     def on_question_answer(self, event: Question.Answer) -> None:
-        if not self.ready:
+        if not self.ready or self._close_requested:
             return
-
-        def dismiss():
-            if self.is_attached:
-                self.dismiss(event.answer)
-
-        self.set_timer(0.4, dismiss)
+        # The answer counts from now, wherever the user goes next
+        if self.on_answer is not None:
+            self.on_answer(event.answer)
+        self.set_timer(0.4, lambda: self.close(event.answer))
 
     @on(Select.Changed, "#diff-select")
     def on_diff_select(self, event: Select.Changed) -> None:

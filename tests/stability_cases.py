@@ -260,7 +260,7 @@ async def permission_dropped(harness: Harness) -> bool:
     assert await harness.wait_for(lambda: prompt.request is not None), "no request"
     await harness.pilot.pause(0.2)
     # The screen opens only when the user asks for it
-    await harness.pilot.press("tab")
+    await harness.pilot.press("shift+tab")
     assert await harness.wait_for(
         lambda: isinstance(harness.app.screen, PermissionsScreen)
     ), "no permissions screen"
@@ -432,10 +432,10 @@ async def double_enter(harness: Harness) -> bool:
     ), "the requests were not queued"
     await harness.pilot.pause(0.5)
     # A request gets the keyboard only when the user moves to it
-    await harness.pilot.press("tab", "enter", "enter")
+    await harness.pilot.press("shift+tab", "enter", "enter")
     await harness.pilot.pause(1)
     for _ in range(2):
-        await harness.pilot.press("tab", "enter")
+        await harness.pilot.press("shift+tab", "enter")
         await harness.pilot.pause(0.6)
     answered = [future.done() for future in futures]
     for future in futures:

@@ -257,6 +257,8 @@ class Question(containers.VerticalGroup, can_focus=True):
 
     def update(self, ask: Ask) -> None:
         self.ask_id = ask.id
+        # A request answered on another screen has nothing to select here
+        self.can_focus = bool(ask.options)
         self.title = ask.question
         self._get_content = ask.get_content
         self.options = ask.options
@@ -292,10 +294,10 @@ class Question(containers.VerticalGroup, can_focus=True):
 
     def watch_selection(self, old_selection: int, new_selection: int) -> None:
         self.query("#option-container > .-active").remove_class("-active")
-        if new_selection >= 0:
-            self.query_one("#option-container").children[new_selection].add_class(
-                "-active"
-            )
+        children = self.query_one("#option-container").children
+        # The options may not be mounted yet
+        if 0 <= new_selection < len(children):
+            children[new_selection].add_class("-active")
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if self.selected and action in ("selection_up", "selection_down"):
@@ -322,7 +324,7 @@ class Question(containers.VerticalGroup, can_focus=True):
 
     def action_selection_down(self) -> None:
         self._reset_blink()
-        self.selection = min(len(self.options) - 1, self.selection + 1)
+        self.selection = max(0, min(len(self.options) - 1, self.selection + 1))
 
     def action_select(self) -> None:
         if self.selected or not 0 <= self.selection < len(self.options):

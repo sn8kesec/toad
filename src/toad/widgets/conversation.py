@@ -406,6 +406,11 @@ class Conversation(containers.Vertical):
 
         self._post_lock = asyncio.Lock()
 
+        self._open_permissions: set[Future[Answer | None]] = set()
+        """Requests for permission that have no answer yet."""
+        self._cancelling = False
+        """Is the turn being cancelled? Requests that arrive now are cancelled too."""
+
     def update_title(self) -> None:
         """Update the screen title."""
 
@@ -729,8 +734,11 @@ class Conversation(containers.Vertical):
         self.agent_ready = True
 
     async def on_unmount(self) -> None:
-        with suppress(NoMatches):
-            self.prompt.cancel_requests()
+        # The prompt is gone by now, so its requests are settled from here
+        for future in list(self._open_permissions):
+            if not future.done():
+                future.set_result(None)
+        self._open_permissions.clear()
         if self._directory_watcher is not None:
             self._directory_watcher.stop()
         if self.agent is not None:
@@ -833,6 +841,7 @@ class Conversation(containers.Vertical):
             self.busy_count += 1
             try:
                 self.turn = "agent"
+                self._cancelling = False
                 stop_reason = await self.agent.send_prompt(prompt)
             except jsonrpc.APIError as error:
                 from toad.widgets.markdown_note import MarkdownNote
@@ -858,6 +867,9 @@ class Conversation(containers.Vertical):
             stop_reason: The stop reason returned from the Agent, or `None`.
         """
         self.turn = "client"
+        self._cancelling = False
+        # A request the agent left open cannot be answered after its turn
+        self.prompt.cancel_requests()
         if self._agent_thought is not None and self._agent_thought.loading:
             await self._agent_thought.remove()
         if self._loading is not None:
@@ -1205,16 +1217,31 @@ class Conversation(containers.Vertical):
         """
 
         def resolve(answer: Answer | None) -> None:
+            self._open_permissions.discard(result_future)
             # The agent may have dropped the request, such as when it exits
             if not result_future.done():
                 result_future.set_result(answer)
-            if self.prompt.is_attached and not self.prompt.ask_queue:
-                self.post_message(messages.SessionUpdate(state="busy"))
+            with suppress(NoMatches):
+                if self.prompt.is_attached and self.prompt.request is None:
+                    self.post_message(messages.SessionUpdate(state="busy"))
 
-        if not options:
-            # Nothing can be selected
+        if not options or self._cancelling or result_future.done():
+            # Nothing can be selected, or nobody is waiting for the answer
             resolve(None)
             return
+
+        self._open_permissions.add(result_future)
+
+        def watch(ask: Ask) -> None:
+            """Remove the request if the agent drops it, such as when it exits."""
+
+            def dropped(future: Future[Answer | None]) -> None:
+                if future.cancelled():
+                    self._open_permissions.discard(future)
+                    # From this widget's own task, as closing a screen requires
+                    self.call_later(self._cancel_request, ask.id)
+
+            result_future.add_done_callback(dropped)
 
         kind = tool_call_update.get("kind", None)
         title = tool_call_update.get("title", "") or ""
@@ -1257,64 +1284,65 @@ class Conversation(containers.Vertical):
             )
 
             def review(ask: Ask) -> None:
-                if ask.screen is None and not ask.answered:
-                    self.run_worker(
-                        self._review_permission(
-                            ask, options, diffs, agent_name, project_path
-                        )
-                    )
+                if ask.screen is not None or ask.answered:
+                    return
+                from toad.screens.permissions import PermissionsScreen
 
-            self.prompt.ask(
-                Ask(
-                    f"{agent_name} wishes to change {len(diffs)} "
-                    + ("file" if len(diffs) == 1 else "files"),
-                    [],
-                    partial(Static, paths_content, markup=False),
-                    resolve,
-                    review=review,
+                # Reserved here, so a second key cannot open a second screen
+                ask.screen = PermissionsScreen(
+                    options,
+                    diffs,
+                    agent_name=agent_name,
+                    project_path=project_path,
+                    on_answer=lambda answer: self.prompt.answer(ask.id, answer),
                 )
+                self.run_worker(self._review_permission(ask))
+
+            ask = Ask(
+                f"{agent_name} wishes to change {len(diffs)} "
+                + ("file" if len(diffs) == 1 else "files"),
+                [],
+                partial(Static, paths_content, markup=False),
+                resolve,
+                review=review,
             )
+            watch(ask)
+            self.prompt.ask(ask)
             return
 
         from toad.widgets.acp_content import ACPToolCallContent
 
         tool_call_content = tool_call_update.get("content", None) or []
-        self.ask(
-            options,
-            title or "",
-            (
-                partial(
-                    ACPToolCallContent,
-                    tool_call_content,
-                    project_path=Path(self.project_path),
-                )
-                if tool_call_content
-                else None
-            ),
-            resolve,
+        watch(
+            self.ask(
+                options,
+                title or "",
+                (
+                    partial(
+                        ACPToolCallContent,
+                        tool_call_content,
+                        project_path=Path(self.project_path),
+                    )
+                    if tool_call_content
+                    else None
+                ),
+                resolve,
+            )
         )
 
-    async def _review_permission(
-        self,
-        ask: Ask,
-        options: list[Answer],
-        diffs: list[tuple[str, str, str | None, str]],
-        agent_name: str,
-        project_path: Path,
-    ) -> None:
-        """Show the changes of a request, and apply the answer given on that screen."""
-        from toad.screens.permissions import PermissionsScreen
+    def _cancel_request(self, ask_id: int) -> None:
+        with suppress(NoMatches):
+            self.prompt.cancel_request(ask_id)
 
-        screen = PermissionsScreen(
-            options, diffs, agent_name=agent_name, project_path=project_path
-        )
-        ask.screen = screen
+    async def _review_permission(self, ask: Ask) -> None:
+        """Show the screen with the changes of a request, until it closes."""
+        screen = ask.screen
         try:
-            result = await self.app.push_screen_wait(screen, mode=self.screen.id)
+            if screen is not None and not ask.answered:
+                await self.app.push_screen_wait(screen, mode=self.screen.id)
         finally:
-            ask.screen = None
-        if result is not None:
-            self.prompt.answer(ask.id, result)
+            if ask.screen is screen:
+                ask.screen = None
 
     async def post_tool_call(
         self, tool_call_update: acp_protocol.ToolCallUpdate
@@ -1351,7 +1379,7 @@ class Conversation(containers.Vertical):
         title: str = "",
         get_content: Callable[[], Widget] | None = None,
         callback: Callable[[Answer | None], Any] | None = None,
-    ) -> None:
+    ) -> Ask:
         """Show a question above the prompt
 
         Args:
@@ -1366,7 +1394,9 @@ class Conversation(containers.Vertical):
         notify_message = "\n".join(f" • {option.text}" for option in options)
         self.app.system_notify(notify_message, title=notify_title, sound="question")
 
-        self.prompt.ask(Ask(title, options, get_content, callback))
+        ask = Ask(title, options, get_content, callback)
+        self.prompt.ask(ask)
+        return ask
 
     def _build_slash_commands(self) -> list[SlashCommand]:
         slash_commands = [
@@ -1770,11 +1800,14 @@ class Conversation(containers.Vertical):
     async def action_cancel(self) -> None:
         if monotonic() - self._last_escape_time < 3:
             if (agent := self.agent) is not None:
-                # ACP requires open requests to be answered as cancelled
+                # ACP requires open requests to be answered as cancelled,
+                # and so are those already on their way here
+                self._cancelling = True
                 self.prompt.cancel_requests()
                 if await agent.cancel():
                     self.flash("Turn cancelled", style="success")
                 else:
+                    self._cancelling = False
                     self.flash("Agent declined to cancel. Please wait.", style="error")
         else:
             self.flash("Press [b]esc[/] again to cancel agent's turn")
@@ -1961,6 +1994,8 @@ class Conversation(containers.Vertical):
                 self.flash(f"Renamed session to [b]'{name}'", style="success")
             return True
         elif command == "toad:session-close":
+            self._cancelling = True
+            self.prompt.cancel_requests()
             if self.turn == "agent" and self.agent is not None:
                 await self.agent.cancel()
             if self.screen.id is not None:
