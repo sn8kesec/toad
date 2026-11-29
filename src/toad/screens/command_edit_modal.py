@@ -1,12 +1,13 @@
 from textual import on, work
 from textual.app import ComposeResult
-from textual.screen import ModalScreen
 from textual import widgets
 from textual import containers
 from textual import getters
 
+from toad.screens.base import ToadModal
 
-class CommandEditModal(ModalScreen[str | None]):
+
+class CommandEditModal(ToadModal[str | None]):
     BINDINGS = [
         ("ctrl+c", "copy", "Copy to clipboard"),
         ("escape", "dismiss", "Dismiss"),

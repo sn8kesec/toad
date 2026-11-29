@@ -163,3 +163,39 @@ def test_selecting_a_file_shows_its_diff(project):
         assert screen.question.has_focus
 
     ask_to_write(project, paths, check)
+
+
+# --- Commands -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_install_command_and_buttons_are_visible(project, size):
+    command = "curl -fsSL https://example.test/install.sh | bash"
+
+    async def steps(pilot) -> None:
+        pilot.app.push_screen(CommandEditModal(command))
+        await wait_for(pilot, lambda: isinstance(pilot.app.screen, CommandEditModal))
+        await pilot.pause(0.2)
+        screen = pilot.app.screen
+        assert command in screen_text(pilot.app)
+        for widget in (screen.query_one(TextArea), *screen.query(Button)):
+            assert screen.region.contains_region(widget.region)
+            assert widget.opacity == 1
+        assert screen.focused.id == "ok"
+
+    drive(make_app(project), steps, size)
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_inline_request_is_visible(project, size):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        request(conversation, TEXT_CONTENT, "execute")
+        await wait_for(
+            pilot, lambda: "rm -rf build" in screen_text(pilot.app)
+        )
+        text = screen_text(pilot.app)
+        for option in PERMISSION_OPTIONS:
+            assert option.text in text
+
+    drive(make_app(project, mode=None), steps, size)

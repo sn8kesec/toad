@@ -1,6 +1,20 @@
+from textual.content import Content
 from textual_diff_view import DiffView
 
 from toad.app import ToadApp
+
+
+class ToadDiffView(DiffView):
+    """A diff with a plain path as its title."""
+
+    def get_title(self) -> Content:
+        additions, removals = self.counts
+        return Content.from_markup(
+            "$path ([$text-success][b]+$additions[/b][/], [$text-error][b]-$removals[/b][/])",
+            path=self.path_modified,
+            additions=additions,
+            removals=removals,
+        ).stylize_before("$text")
 
 
 def make_diff(
@@ -43,7 +57,7 @@ def make_diff(
             wrap = app.settings.get("diff.wrap") == "wrap"
             annotations = app.settings.get("diff.annotations", bool)
 
-    diff_view = DiffView(
+    diff_view = ToadDiffView(
         path_original,
         path_modified,
         code_before or "",

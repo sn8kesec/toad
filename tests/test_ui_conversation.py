@@ -508,7 +508,7 @@ def test_inline_approval_keeps_its_margin(project, ui, margin):
         await wait_for(pilot, lambda: prompt.query_one(Question).display)
         await pilot.pause(0.1)
         assert container.styles.margin == Spacing(*margin)
-        assert container.styles.border_top[0] == "tall"
+        assert container.styles.border_top[0] == "round"
         assert container.styles.background.a < 1
         pilot.app.terminal_alert(False)
 

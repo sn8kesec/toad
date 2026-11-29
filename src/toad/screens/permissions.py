@@ -7,7 +7,6 @@ from textual import containers
 from textual import getters
 from textual.binding import Binding
 from textual.content import Content
-from textual.screen import Screen
 from textual.reactive import var, Initialize
 
 from textual.widgets import OptionList, Footer, Static, Select
@@ -18,6 +17,7 @@ from toad.widgets.question import Question
 
 from toad.app import ToadApp
 from toad.display_path import get_display_path
+from toad.screens.base import ToadScreen
 
 SOURCE1 = '''\
 def loop_first(values: Iterable[T]) -> Iterable[tuple[bool, T]]:
@@ -109,7 +109,7 @@ class ToolScroll(containers.VerticalScroll):
     BINDING_GROUP_TITLE = "Changes window"
 
 
-class PermissionsScreen(Screen[Answer]):
+class PermissionsScreen(ToadScreen[Answer]):
     BINDING_GROUP_TITLE = "Permissions"
     AUTO_FOCUS = "Question"
     CSS_PATH = "permissions.tcss"
