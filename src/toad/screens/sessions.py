@@ -21,12 +21,17 @@ No sessions yet. Start one from Home:
 [b]1-9 a-f[/b]    Launch one of your agents
 [b]ctrl+r[/b]     Resume a previous session
 
-Press [b]esc[/b] to go back."""
+Press [b]h[/b] for Home, or [b]esc[/b] to go back."""
+
+HINT = "[b]1-9[/b] switch to a session   [b]h[/b] Home   [b]esc[/b] back"
 
 
 class SessionsScreen(ToadModal[str]):
     CSS_PATH = "sessions.tcss"
-    BINDINGS = [Binding("escape", "dismiss", "Dismiss")]
+    BINDINGS = [
+        Binding("escape", "dismiss", "Dismiss"),
+        Binding("h", "home", "Home"),
+    ]
 
     app: getters.app[ToadApp] = getters.app(ToadApp)
     session_grid_select = getters.query_one(SessionGridSelect)
@@ -35,7 +40,21 @@ class SessionsScreen(ToadModal[str]):
         yield widgets.Label("Sessions", id="title")
         yield widgets.Static(INSTRUCTIONS_NO_SESSIONS, classes="instructions")
         yield SessionGridSelect(self.app.session_tracker)
+        yield widgets.Static(HINT, id="hint")
         yield widgets.Footer()
+
+    def action_home(self) -> None:
+        self.dismiss("store")
+
+    def on_key(self, event) -> None:
+        """A digit switches to the session in that position."""
+        if event.character is None or event.character not in "123456789":
+            return
+        sessions = self.app.session_tracker.ordered_sessions
+        index = int(event.character) - 1
+        if index < len(sessions):
+            event.stop()
+            self.dismiss(sessions[index].mode_name)
 
     @property
     def focus_chain(self) -> list[Widget]:
@@ -45,6 +64,7 @@ class SessionsScreen(ToadModal[str]):
         current_mode = self.app.screen_stack[0].id
         for instructions in self.query(".instructions"):
             instructions.display = not self.session_grid_select.children
+        self.query_one("#hint").display = bool(self.session_grid_select.children)
         if current_mode is not None:
             self.session_grid_select.update_current(current_mode)
         # An empty grid is hidden, which AUTO_FOCUS skips before the styles update

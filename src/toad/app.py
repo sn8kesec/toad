@@ -307,6 +307,7 @@ class ToadApp(App, inherit_bindings=False):
         self._session_tracker = SessionTracker(self.session_update_signal)
         self.temporary_background_screen: Screen | None = None
         self.crash_report_path: Path | None = None
+        self._quit_asked_time = -60.0
         """Report of the first unhandled error, if there was one."""
 
         super().__init__()
@@ -770,8 +771,38 @@ class ToadApp(App, inherit_bindings=False):
         await self.push_screen_wait("settings")
         await self.save_settings()
 
+    @property
+    def busy_session_count(self) -> int:
+        """The number of sessions with an agent that is working or asking."""
+        return sum(
+            session.state in ("busy", "asking")
+            for session in self.session_tracker.ordered_sessions
+        )
+
+    def _confirm_quit(self) -> bool:
+        """Ask before quitting while agents are working.
+
+        Returns:
+            `True` to quit now. `False` if the user has just been asked.
+        """
+        busy = self.busy_session_count
+        now = monotonic()
+        if busy and now - self._quit_asked_time > 5.0:
+            self._quit_asked_time = now
+            sessions = "1 session is" if busy == 1 else f"{busy} sessions are"
+            self.notify(
+                f"{sessions} still working. Press the key again to quit anyway.",
+                title="Quit?",
+                severity="warning",
+                markup=False,
+            )
+            return False
+        return True
+
     async def action_quit(self) -> None:
-        """An [action](/guide/actions) to quit the app as soon as possible."""
+        """Quit, after asking if any agent is still working."""
+        if not self._confirm_quit():
+            return
 
         self.screen.set_focus(None)
 
@@ -786,7 +817,9 @@ class ToadApp(App, inherit_bindings=False):
 
     def action_help_quit(self) -> None:
         if (time := monotonic()) - self.last_ctrl_c_time <= 5.0:
-            self.exit()
+            if self._confirm_quit():
+                self.exit()
+            return
         self.last_ctrl_c_time = time
         self.notify(
             "Press [b]ctrl+c[/b] again to quit the app", title="Do you want to quit?"

@@ -306,8 +306,8 @@ class Conversation(containers.Vertical):
         Binding(
             "escape",
             "cancel",
-            "Cancel",
-            tooltip="Cancel agent's turn",
+            "Stop",
+            tooltip="Stop the agent's turn",
         ),
         Binding(
             "ctrl+f",
@@ -328,7 +328,7 @@ class Conversation(containers.Vertical):
             "ctrl+c",
             "interrupt",
             "Interrupt",
-            tooltip="Interrupt running command",
+            tooltip="Stop the running command or turn, or clear the draft",
         ),
     ]
 
@@ -379,7 +379,6 @@ class Conversation(containers.Vertical):
         self._loading: Loading | None = None
         self._agent_response: AgentResponse | None = None
         self._agent_thought: AgentThought | None = None
-        self._last_escape_time: float = monotonic()
         self._agent_data = agent
         self._agent_session_id = agent_session_id
         self._session_pk = session_pk
@@ -410,6 +409,8 @@ class Conversation(containers.Vertical):
         """Requests for permission that have no answer yet."""
         self._cancelling = False
         """Is the turn being cancelled? Requests that arrive now are cancelled too."""
+        self._prompt_pending = False
+        """Has a prompt been accepted that the agent has not finished with?"""
 
     def update_title(self) -> None:
         """Update the screen title."""
@@ -432,6 +433,28 @@ class Conversation(containers.Vertical):
         if self._directory_watcher is None:
             return False
         return self._directory_watcher.enabled
+
+    def accept_prompt(self, text: str) -> bool:
+        """Accept a prompt for the agent, if it is not working on one.
+
+        The answer is given before anything is awaited, so two prompts sent in
+        quick succession cannot both be accepted.
+
+        Args:
+            text: The prompt.
+
+        Returns:
+            `True` if the prompt may be sent.
+        """
+        if text.strip().startswith("/toad:"):
+            # Handled here, and not sent to the agent
+            return True
+        if self.agent is None:
+            return True
+        if self._prompt_pending or self.turn == "agent":
+            return False
+        self._prompt_pending = True
+        return True
 
     def validate_shell_history_index(self, index: int) -> int:
         return clamp(index, -self.shell_history.size, 0)
@@ -829,6 +852,8 @@ class Conversation(containers.Vertical):
             self.prompt_history_index = 0
             if text.startswith("/") and await self.slash_command(text):
                 # Toad has processed the slash command.
+                if not text.startswith("/toad:"):
+                    self._prompt_pending = False
                 return
             await self.post(UserInput(text))
             self.window.scroll_end(animate=False)
@@ -870,6 +895,7 @@ class Conversation(containers.Vertical):
             stop_reason: The stop reason returned from the Agent, or `None`.
         """
         self.turn = "client"
+        self._prompt_pending = False
         # A request the agent left open cannot be answered after its turn
         self.prompt.cancel_requests()
         if self._agent_thought is not None and self._agent_thought.loading:
@@ -1066,11 +1092,24 @@ class Conversation(containers.Vertical):
         return terminal
 
     async def action_interrupt(self) -> None:
+        """Stop the nearest thing: a command, then the turn, then the draft.
+
+        With none of those, the key falls through to the app, which asks before
+        it quits.
+        """
         terminal = self._terminal
         if terminal is not None and not terminal.is_finalized:
             await self.shell.interrupt()
-            # self._shell = None
             self.flash("Command interrupted", style="success")
+        elif self.agent is not None and self.turn == "agent":
+            self.action_cancel()
+        elif self.prompt.text:
+            # Up brings it back
+            await self.prompt_history.append(self.prompt.text)
+            self.prompt_history_index = 0
+            self.prompt.prompt_text_area.clear()
+            self.prompt.shell_mode = False
+            self.flash("Draft cleared. Press [b]up[/b] to bring it back.")
         else:
             raise SkipAction()
 
@@ -1805,20 +1844,21 @@ class Conversation(containers.Vertical):
 
     @work
     async def action_cancel(self) -> None:
-        if monotonic() - self._last_escape_time < 3:
-            if (agent := self.agent) is not None:
-                # ACP requires open requests to be answered as cancelled,
-                # and so are those already on their way here
-                self._cancelling = True
-                self.prompt.cancel_requests()
-                if await agent.cancel():
-                    self.flash("Turn cancelled", style="success")
-                else:
-                    self._cancelling = False
-                    self.flash("Agent declined to cancel. Please wait.", style="error")
+        """Ask the agent to stop its turn. The turn ends when the agent says so."""
+        if (agent := self.agent) is None:
+            return
+        if self._cancelling:
+            self.flash("Still stopping. Waiting for the agent…")
+            return
+        # ACP requires open requests to be answered as cancelled,
+        # and so are those already on their way here
+        self._cancelling = True
+        self.prompt.cancel_requests()
+        if await agent.cancel():
+            self.flash("Stopping the turn…", style="success")
         else:
-            self.flash("Press [b]esc[/] again to cancel agent's turn")
-            self._last_escape_time = monotonic()
+            self._cancelling = False
+            self.flash("Agent declined to cancel. Please wait.", style="error")
 
     def focus_prompt(self, reset_cursor: bool = True, scroll_end: bool = True) -> None:
         """Focus the prompt input.

@@ -110,20 +110,13 @@ See on-screen instructions for details.
             priority=True,
             tooltip="Send the prompt to the agent",
         ),
+        # Some terminals send shift+enter as enter. ctrl+j works in all of them.
         Binding(
             "ctrl+j,shift+enter",
             "newline",
             "Line",
-            key_display="⇧+⏎",
-            tooltip="Insert a new line character",
-            show=False,
-        ),
-        Binding(
-            "ctrl+j,shift+enter",
-            "multiline_submit",
-            "Send",
-            key_display="⇧+⏎",
-            tooltip="Send the prompt to the agent",
+            key_display="^j",
+            tooltip="Insert a new line (shift+enter also works in some terminals)",
         ),
         Binding(
             "tab",
@@ -235,28 +228,6 @@ See on-screen instructions for details.
                     if self.text not in completes:
                         self.suggestion = completes[-1]
 
-    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        if action == "newline" and self.multi_line:
-            return False
-        if action == "submit" and self.multi_line:
-            return False
-        if action == "multiline_submit":
-            return self.multi_line
-        return True
-
-    def action_multiline_submit(self) -> None:
-        if not self.agent_ready:
-            self.app.bell()
-            self.post_message(
-                messages.Flash(
-                    "Agent is not ready. Please wait while the agent connects…",
-                    "error",
-                )
-            )
-            return
-        self.post_message(UserInputSubmitted(self.text, self.shell_mode))
-        self.clear()
-
     def action_newline(self) -> None:
         self.insert("\n")
 
@@ -273,6 +244,23 @@ See on-screen instructions for details.
         # Enter runs what is typed. A suggestion is accepted with right or tab.
         self.suggestion = ""
         self.suggestions = None
+        if not self.text.strip():
+            return
+        if not self.shell_mode:
+            from toad.widgets.conversation import Conversation
+
+            conversation = self.query_ancestor(Conversation)
+            if not conversation.accept_prompt(self.text):
+                # One prompt at a time. The draft stays as it is.
+                self.app.bell()
+                self.post_message(
+                    messages.Flash(
+                        "The agent is working. Your draft is kept; "
+                        "press [b]esc[/b] to stop the turn.",
+                        "warning",
+                    )
+                )
+                return
         self.post_message(UserInputSubmitted(self.text, self.shell_mode))
         self.clear()
 
