@@ -1,0 +1,37 @@
+# Schema defined in agent_schema.py
+# https://antigravity.google/docs/ide/extensions/acp
+
+identity = "antigravity.google"
+name = "Antigravity"
+short_name = "agy"
+url = "https://antigravity.google/"
+protocol = "acp"
+author_name = "Google"
+author_url = "https://antigravity.google/"
+publisher_name = "sn8kesec"
+publisher_url = "https://github.com/sn8kesec"
+type = "coding"
+description = "Google Antigravity coding agent with native Agent Client Protocol (ACP) support."
+tags = []
+run_command."*" = "agy acp"
+
+help = '''
+# Google Antigravity
+
+Google Antigravity CLI (`agy`) with built-in Agent Client Protocol (ACP) support via `agy acp`.
+
+## Features
+
+- **Native ACP server**: Connects directly over stdio without a separate adapter package.
+- **Google account sign-in**: Uses your existing Antigravity CLI login.
+- **Model selection**: Supports switching configured Gemini models inside the session.
+
+---
+
+**Website**: https://antigravity.google/
+**ACP docs**: https://antigravity.google/docs/ide/extensions/acp
+'''
+
+[actions."*".update]
+command = "agy update"
+description = "Update Antigravity CLI"
