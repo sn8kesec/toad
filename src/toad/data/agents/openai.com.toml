@@ -48,7 +48,7 @@ description = "Install Codex CLI + ACP adapter"
 
 [actions."*".install_acp]
 command = "npm install -g @agentclientprotocol/codex-acp"
-description = "Install Codex ACP adapter"
+description = "Install Codex ACP adapter only (Codex already installed)"
 
 [actions."*".login]
 command = "codex login"
