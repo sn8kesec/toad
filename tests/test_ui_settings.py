@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from time import process_time
 
 import pytest
 from rich.cells import cell_len
@@ -12,9 +13,10 @@ from toad.db import DB
 from toad.screens.session_resume_modal import (
     SessionResumeModal,
     shorten,
+    shorten_middle,
     shorten_path,
-    single_line,
 )
+from toad.single_line import single_line
 from toad.screens.sessions import SessionsScreen
 from toad.screens.settings import SettingsScreen
 from toad.widgets.session_summary import STATE_LABELS, SessionSummary
@@ -266,14 +268,16 @@ def resumed(monkeypatch) -> list:
     return sessions
 
 
-async def open_resume(pilot, sessions: list[tuple[str, str]]):
+async def open_resume(
+    pilot, sessions: list[tuple[str, str]], agent: str = "Claude Code"
+):
     """Open the dialog. Returns the expected row keys, most recent first."""
     db = DB()
     await db.create()
     ids = []
     for index, (title, path) in enumerate(sessions):
         pk = await db.session_new(
-            title, "Claude Code", "claude.com", f"agent-{index}", meta={"cwd": path}
+            title, agent, "claude.com", f"agent-{index}", meta={"cwd": path}
         )
         assert pk is not None
         ids.append(pk)
@@ -290,6 +294,17 @@ async def open_resume(pilot, sessions: list[tuple[str, str]]):
     await wait_for(pilot, lambda: table.row_count == len(sessions))
     await pilot.pause(0.2)
     return modal, [str(pk) for pk in reversed(ids)]
+
+
+def test_resume_table_fits_long_agent_name(project):
+    async def steps(pilot) -> None:
+        modal, _ = await open_resume(
+            pilot, [(LONG_TITLE, LONG_PATH)], agent="An agent with a very long name"
+        )
+        table = modal.session_table
+        assert table.virtual_size.width <= table.scrollable_content_region.width
+
+    drive(make_app(project), steps, (80, 24))
 
 
 @pytest.mark.parametrize("size", [*SIZES, (60, 20)])
@@ -377,10 +392,20 @@ def test_shortened_sessions_resume_the_right_one(project, resumed, size, how):
         else:
             await pilot.press("down")
             await pilot.pause()
-            # The full title and path are shown for the highlighted session
-            assert f"/1{LONG_PATH}" in str(
-                modal.query_one("#session-detail", Static).content
-            )
+            # The highlighted session is shown below the table
+            for selector, text in (
+                ("#session-title", LONG_TITLE + "1"),
+                ("#session-path", f"/1{LONG_PATH}"),
+            ):
+                detail = modal.query_one(selector, Static)
+                shown = " ".join(
+                    "".join(segment.text for segment in strip)
+                    for strip in detail.render_lines(detail.size.region)
+                )
+                joined = "".join(shown.split())
+                # Both ends are on screen, so sessions can be told apart
+                assert joined.startswith("".join(text.split())[:20])
+                assert joined.endswith("".join(text.split())[-20:])
             if how == "enter":
                 await pilot.press("enter")
             else:
@@ -471,3 +496,60 @@ def test_compact_time(monkeypatch, friendly, compact):
         SessionResumeModal, "friendly_time_ago", classmethod(lambda cls, _: friendly)
     )
     assert SessionResumeModal.compact_time_ago("2024-01-28T10:30:00") == compact
+
+
+def test_shorten_keeps_ends_and_is_fast():
+    assert shorten_path("abcdef", 0) == "…"
+    assert shorten_path("e\u0301" * 5, 3) == "…e\u0301e\u0301"
+    text = "start " + "漢" * 20_000 + " end"
+    started = process_time()
+    shortened = shorten_middle(text, 40)
+    assert process_time() - started < 1
+    assert cell_len(shortened) <= 40
+    assert shortened.startswith("start") and shortened.endswith("end")
+
+
+def test_session_rows_have_no_control_characters(project):
+    async def steps(pilot) -> None:
+        app = pilot.app
+        details = await app.new_session_screen(app.get_main_screen)
+        app.session_tracker.update_session(
+            details.mode_name,
+            title="one\x1b[31m\ntwo",
+            subtitle="sub\x1b]0;x\x07",
+            path="/a\x1b[2Jb",
+        )
+        app.push_screen("sessions")
+        await wait_for(pilot, lambda: isinstance(app.screen, SessionsScreen))
+        await pilot.pause(0.2)
+        text = screen_text(app)
+        assert "\x1b" not in text and "\x07" not in text
+        assert "two" in text
+        tooltip = app.screen.query_one("SessionSummary CondensedPath").tooltip
+        assert "\x1b" not in str(tooltip)
+
+    drive(make_app(project), steps)
+
+
+def test_clicking_a_boolean_title_toggles_it_once(project):
+    async def steps(pilot) -> None:
+        app = pilot.app
+        app.push_screen("settings")
+        await wait_for(pilot, lambda: isinstance(app.screen, SettingsScreen))
+        screen = app.screen
+        await wait_for(pilot, lambda: len(screen.query("BooleanRow")) > 3)
+        await pilot.pause(0.3)
+        row = screen.query("BooleanRow").first()
+        row.scroll_visible(animate=False)
+        await pilot.pause(0.2)
+        checkbox = row.query_one(Checkbox)
+        value = checkbox.value
+        await pilot.click(row.query_one(".title"))
+        await pilot.pause()
+        assert checkbox.value is not value and checkbox.has_focus
+        assert app.settings.get(checkbox.name, bool) is checkbox.value
+        await pilot.click(checkbox)
+        await pilot.pause()
+        assert checkbox.value is value
+
+    drive(make_app(project), steps)

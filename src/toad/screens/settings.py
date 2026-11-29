@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from textual import events
 from textual import on
 from textual.app import ComposeResult
 from textual import lazy
@@ -26,6 +27,16 @@ class SettingsCheckbox(Checkbox):
 
     def render(self) -> Content:
         return Content("[✓]" if self.value else "[ ]")
+
+
+class BooleanRow(containers.HorizontalGroup):
+    """A checkbox and title, which toggles when clicked anywhere."""
+
+    def on_click(self, event: events.Click) -> None:
+        checkbox = self.query_one(SettingsCheckbox)
+        if event.widget is not checkbox:
+            checkbox.focus()
+            checkbox.toggle()
 
 
 class SettingsScreen(ToadModal):
@@ -104,7 +115,7 @@ class SettingsScreen(ToadModal):
                                 )
 
                         if setting.type == "boolean":
-                            with containers.HorizontalGroup(classes="boolean"):
+                            with BooleanRow(classes="boolean"):
                                 with self.prevent(Checkbox.Changed):
                                     yield SettingsCheckbox(
                                         value=bool(value),

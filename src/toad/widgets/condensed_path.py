@@ -96,7 +96,7 @@ class CondensedPath(Widget):
             return
         path = os.path.abspath(os.path.expanduser(path))
         if not self.tooltip:
-            self.tooltip = str(path)
+            self.tooltip = Content(path)
         user_root = os.path.abspath(os.path.expanduser("~/"))
         if not user_root.endswith("/"):
             user_root += "/"

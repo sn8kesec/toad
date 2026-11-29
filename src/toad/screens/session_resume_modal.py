@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 import json
 import os.path
 import re
+import unicodedata
 from typing import NamedTuple
 
 from rich.cells import cell_len, set_cell_size
@@ -14,9 +15,11 @@ from textual import containers
 
 from toad.db import DB, Session
 from toad.screens.base import ToadModal
+from toad.single_line import single_line
 
 COLUMNS = ["Agent", "Session", "Created", "Last Used", "Path"]
 MAX_AGENT_WIDTH = 20
+MIN_AGENT_WIDTH = 8
 MIN_FLEXIBLE_WIDTH = 12
 """Minimum width of the Session and Path columns."""
 FULL_TIME_WIDTH = 48
@@ -33,25 +36,35 @@ class SessionRow(NamedTuple):
     path: str
 
 
-def single_line(text: object) -> str:
-    """Replace line breaks and control characters, which would break up a table row."""
-    return re.sub(r"[\s\x00-\x1f\x7f-\x9f]+", " ", str(text)).strip()
-
-
 def shorten(text: str, width: int) -> str:
     """Shorten text at the end to fit within a number of cells."""
     if cell_len(text) <= width:
         return text
-    return set_cell_size(text, width - 1).rstrip() + "…"
+    return set_cell_size(text, max(0, width - 1)).rstrip() + "…"
 
 
 def shorten_path(path: str, width: int) -> str:
     """Shorten text at the start to fit, as the end of a path tells it apart."""
     if cell_len(path) <= width:
         return path
-    while cell_len(path) > width - 1:
-        path = path[1:]
-    return f"…{path}"
+    available = width - 1
+    start = len(path)
+    while start and (available := available - cell_len(path[start - 1])) >= 0:
+        start -= 1
+    # Don't start with part of a character
+    while start < len(path) and (
+        unicodedata.combining(path[start]) or path[start] in "\u200d\ufe0e\ufe0f"
+    ):
+        start += 1
+    return f"…{path[start:]}"
+
+
+def shorten_middle(text: str, width: int) -> str:
+    """Shorten text in the middle to fit, keeping both ends."""
+    if cell_len(text) <= width:
+        return text
+    end = shorten_path(text, width // 2)
+    return set_cell_size(text, width - cell_len(end)).rstrip() + end
 
 
 class SessionResumeModal(ToadModal[Session]):
@@ -66,6 +79,7 @@ class SessionResumeModal(ToadModal[Session]):
     def __init__(self) -> None:
         super().__init__()
         self._rows: dict[str, SessionRow] = {}
+        self._highlighted: str | None = None
 
     def compose(self) -> ComposeResult:
         with containers.VerticalGroup(id="container"):
@@ -75,7 +89,9 @@ class SessionResumeModal(ToadModal[Session]):
                 classes="warning",
             )
             yield widgets.DataTable(id="sessions", cursor_type="row")
-            yield widgets.Static(id="session-detail", markup=False)
+            with containers.VerticalGroup(id="session-detail"):
+                yield widgets.Static(id="session-title", markup=False)
+                yield widgets.Static(id="session-path", markup=False)
             with containers.HorizontalGroup(id="buttons"):
                 yield widgets.Button(
                     "Resume", id="resume", variant="primary", disabled=True
@@ -167,6 +183,7 @@ class SessionResumeModal(ToadModal[Session]):
         if sessions is None:
             return
 
+        home = os.path.expanduser("~")
         for session in sessions:
             cwd = ""
             if meta_json := session["meta_json"]:
@@ -177,7 +194,6 @@ class SessionResumeModal(ToadModal[Session]):
 
             row_key = str(session["id"])
             path = single_line(cwd or "")
-            home = os.path.expanduser("~")
             if path == home or path.startswith(f"{home}/"):
                 path = f"~{path[len(home) :]}"
             self._rows[row_key] = SessionRow(
@@ -187,7 +203,7 @@ class SessionResumeModal(ToadModal[Session]):
                 session["last_used"],
                 path,
             )
-            table.add_row(*[Text()] * len(COLUMNS), key=row_key)
+            table.add_row(*(Text() for _ in COLUMNS), key=row_key)
         self.call_after_refresh(self._fit_columns)
 
     def on_resize(self, event: events.Resize) -> None:
@@ -197,7 +213,7 @@ class SessionResumeModal(ToadModal[Session]):
         """Share the width of the table between columns, and shorten text to fit."""
         table = self.session_table
         available = table.scrollable_content_region.width
-        if not self._rows or not available:
+        if not self._rows or not available or not self.is_mounted:
             return
         available -= 2 * table.cell_padding * len(COLUMNS)
 
@@ -219,6 +235,12 @@ class SessionResumeModal(ToadModal[Session]):
             if flexible >= FULL_TIME_WIDTH:
                 break
 
+        if (shortfall := MIN_FLEXIBLE_WIDTH * 2 - flexible) > 0:
+            agent_width = max(MIN_AGENT_WIDTH, fixed["Agent"] - shortfall)
+            agent_width = min(agent_width, fixed["Agent"])
+            flexible += fixed["Agent"] - agent_width
+            fixed["Agent"] = agent_width
+            agents = {key: shorten(name, agent_width) for key, name in agents.items()}
         flexible = max(flexible, MIN_FLEXIBLE_WIDTH * 2)
         path_width = max(cell_len(row.path) for row in rows.values())
         path_width = max(MIN_FLEXIBLE_WIDTH, min(path_width, flexible // 2))
@@ -238,6 +260,22 @@ class SessionResumeModal(ToadModal[Session]):
             for name, text in zip(COLUMNS, cells):
                 # Text, because a string would be parsed as markup
                 table.update_cell(key, name, Text(text), update_width=True)
+        self._update_detail()
+
+    def _update_detail(self) -> None:
+        """Show the title and path of the highlighted session."""
+        if self._highlighted is None:
+            return
+        row = self._rows[self._highlighted]
+        # Text fills up to this many lines, plus one as words may not fill a line
+        lines = 2 if self.size.height >= 24 else 1
+        self.query_one("#session-detail").styles.height = (lines + 1) * 2
+        for selector, text in (
+            ("#session-title", row.title),
+            ("#session-path", row.path),
+        ):
+            static = self.query_one(selector, widgets.Static)
+            static.update(shorten_middle(text, max(2, static.size.width * lines)))
 
     async def dissmiss_with_session(self, row_key_value: str) -> Session | None:
         try:
@@ -266,9 +304,8 @@ class SessionResumeModal(ToadModal[Session]):
     ) -> None:
         self.query_one("#resume").disabled = False
         if event.row_key is not None and event.row_key.value is not None:
-            row = self._rows[event.row_key.value]
-            detail = "\n".join(filter(None, [row.title, row.path]))
-            self.query_one("#session-detail", widgets.Static).update(detail)
+            self._highlighted = event.row_key.value
+            self._update_detail()
 
     @on(widgets.DataTable.RowSelected)
     async def on_data_table_row_selected(

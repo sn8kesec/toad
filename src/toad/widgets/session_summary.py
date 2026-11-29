@@ -1,12 +1,11 @@
 from textual.app import ComposeResult
-from textual import getters
 from textual import containers
 from textual import widgets
-from textual.content import Content
 from textual.reactive import reactive
 from textual.timer import Timer
 
 
+from toad.single_line import single_line
 from toad.widgets.condensed_path import CondensedPath
 from toad.widgets.throbber import ThrobberVisual
 from toad.session_tracker import SessionDetails, SessionState
@@ -34,8 +33,6 @@ class SessionSummary(containers.HorizontalGroup):
         None, always_update=True, recompose=True
     )
 
-    title = getters.query_one(".title", widgets.Label)
-    subtitle = getters.query_one(".subtitle", widgets.Label)
     current = reactive(False, toggle_class="-current")
     blink = reactive(False, toggle_class="-blink")
 
@@ -72,14 +69,13 @@ class SessionSummary(containers.HorizontalGroup):
         yield widgets.Label(glyph, classes="icon")
         yield BusyIndicator()
         with containers.Grid(classes="details"):
-            yield widgets.Label(session_details.title, classes="title", markup=False)
             yield widgets.Label(
-                session_details.subtitle, classes="subtitle", markup=False
+                single_line(session_details.title), classes="title", markup=False
             )
-            path = CondensedPath(session_details.path)
-            # Set here because the default tooltip would be parsed as markup
-            path.tooltip = Content(session_details.path) or None
-            yield path
+            yield widgets.Label(
+                single_line(session_details.subtitle), classes="subtitle", markup=False
+            )
+            yield CondensedPath(single_line(session_details.path))
         with containers.VerticalGroup(classes="status"):
             yield widgets.Label(state_label, classes="state")
             yield widgets.Label("Current", classes="current")
