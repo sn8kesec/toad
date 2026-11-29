@@ -340,9 +340,10 @@ def test_thought_scrolls_and_maximizes(project):
         assert thought.region.height == 9
         assert thought.max_scroll_y > 0
         thought.focus()
+        await wait_for(pilot, lambda: thought.has_focus)
         await pilot.press("home")
-        await pilot.pause(0.2)
-        assert thought.scroll_offset.y == 0
+        # The scroll is animated, and takes longer on a loaded machine
+        await wait_for(pilot, lambda: thought.scroll_offset.y == 0)
         app.screen.maximize(thought)
         await wait_for(pilot, lambda: thought.region.height > 20)
 
