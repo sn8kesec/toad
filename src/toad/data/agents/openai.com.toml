@@ -11,7 +11,7 @@ author_url = "https://www.openai.com/"
 publisher_name = "Will McGugan"
 publisher_url = "https://willmcgugan.github.io/"
 type = "coding"
-description = "Lightweight coding agent by OpenAI that runs in your terminal with native ACP support."
+description = "Lightweight coding agent by OpenAI that runs in your terminal via the Codex ACP adapter."
 tags = []
 run_command."*" = "codex-acp"
 
@@ -25,17 +25,16 @@ Codex CLI is OpenAI's terminal-based coding agent with Agent Client Protocol (AC
 ## Features
 
 - **Agent Client Protocol (ACP)**: Connects via `codex-acp` over stdio
-- **ChatGPT and API auth**: Supports ChatGPT subscription login or OpenAI API keys
+- **ChatGPT and API auth**: Sign in beforehand with `codex login` (ChatGPT subscription) or configure an OpenAI API key
 - **Terminal-First**: Designed for developers who live in the command line
 
 ## Installation
 
-Install Codex CLI via npm or Homebrew:
-- npm: `npm i -g @openai/codex`
-- Homebrew: `brew install --cask codex`
+Install Codex CLI and the required ACP adapter globally via npm:
+- `npm install -g @openai/codex @agentclientprotocol/codex-acp`
 
-Install the current ACP adapter globally:
-- npm: `npm install -g @agentclientprotocol/codex-acp`
+If you already have Codex CLI installed via Homebrew (`brew install --cask codex`), install the ACP adapter:
+- `npm install -g @agentclientprotocol/codex-acp`
 
 ---
 
@@ -44,9 +43,13 @@ Install the current ACP adapter globally:
 '''
 
 [actions."*".install]
-command = "npm install -g @openai/codex"
-description = "Install Codex CLI"
+command = "npm install -g @openai/codex @agentclientprotocol/codex-acp"
+description = "Install Codex CLI + ACP adapter"
 
 [actions."*".install_acp]
 command = "npm install -g @agentclientprotocol/codex-acp"
 description = "Install Codex ACP adapter"
+
+[actions."*".login]
+command = "codex login"
+description = "Sign in to Codex (run once)"
