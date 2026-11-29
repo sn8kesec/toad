@@ -264,7 +264,7 @@ class ToadApp(App, inherit_bindings=False):
     column: reactive[bool] = reactive(False)
     column_width: reactive[int] = reactive(100)
     scrollbar: reactive[str] = reactive("normal")
-    last_ctrl_c_time = reactive(0.0)
+    last_ctrl_c_time = reactive(-60.0)
     update_required: reactive[bool] = reactive(False)
     terminal_title: var[str] = var("Toad")
     terminal_title_icon: var[str] = var("🐸")
@@ -307,8 +307,8 @@ class ToadApp(App, inherit_bindings=False):
         self._session_tracker = SessionTracker(self.session_update_signal)
         self.temporary_background_screen: Screen | None = None
         self.crash_report_path: Path | None = None
-        self._quit_asked_time = -60.0
         """Report of the first unhandled error, if there was one."""
+        self._quit_asked_time = -60.0
 
         super().__init__()
         self.project_dir = Path(project_dir or "./").expanduser().resolve()
@@ -819,6 +819,9 @@ class ToadApp(App, inherit_bindings=False):
         if (time := monotonic()) - self.last_ctrl_c_time <= 5.0:
             if self._confirm_quit():
                 self.exit()
+            else:
+                # The answer to that question has its own five seconds
+                self.last_ctrl_c_time = time
             return
         self.last_ctrl_c_time = time
         self.notify(

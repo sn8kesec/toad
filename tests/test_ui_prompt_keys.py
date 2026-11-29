@@ -417,3 +417,123 @@ def test_sessions_screen_reaches_sessions_and_home(project):
         await wait_for(pilot, lambda: isinstance(app.screen, StoreScreen))
 
     drive(make_app(project, mode=None), steps)
+
+
+# --- Found in review ----------------------------------------------------------------
+
+
+def test_mistyped_toad_command_is_not_sent_to_the_agent(project):
+    async def steps(pilot) -> None:
+        conversation, agent = await with_agent(pilot)
+        await type_text(pilot, "first")
+        await pilot.press("enter")
+        await wait_for(pilot, lambda: agent.prompts == ["first"])
+        conversation.prompt.prompt_text_area.insert("/toad:typo")
+        await pilot.press("enter")
+        await pilot.pause(0.4)
+        assert agent.prompts == ["first"] and conversation.turn == "agent"
+        agent.finish.set()
+        await wait_for(pilot, lambda: conversation.turn == "client")
+        # With no turn either
+        conversation.prompt.prompt_text_area.insert("/toad:typo")
+        await pilot.press("enter")
+        await pilot.pause(0.4)
+        assert agent.prompts == ["first"] and not conversation._prompt_pending
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_startup_prompt_goes_through_the_guard(project):
+    async def steps(pilot) -> None:
+        conversation, agent = await with_agent(pilot)
+        # The user was first
+        assert conversation.accept_prompt("typed")
+        conversation._initial_prompt = "from the command line"
+        conversation.agent_ready = False
+        conversation.agent_ready = True
+        await wait_for(pilot, lambda: conversation._initial_prompt is None)
+        await pilot.pause(0.3)
+        assert agent.prompts == []
+        assert conversation.prompt.text == "from the command line"
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_guard_is_released_when_the_send_is_cancelled(project):
+    async def steps(pilot) -> None:
+        conversation, agent = await with_agent(pilot)
+        await type_text(pilot, "first")
+        await pilot.press("enter")
+        await wait_for(pilot, lambda: agent.prompts == ["first"])
+        for worker in conversation.workers:
+            if worker.name == "send_prompt_to_agent":
+                worker.cancel()
+        await wait_for(pilot, lambda: conversation.turn == "client")
+        assert not conversation._prompt_pending
+        await type_text(pilot, "second")
+        await pilot.press("enter")
+        await wait_for(pilot, lambda: agent.prompts == ["first", "second"])
+        agent.finish.set()
+        await wait_for(pilot, lambda: conversation.turn == "client")
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_ctrl_c_keeps_a_shell_draft_out_of_the_prompt_history(project):
+    async def steps(pilot) -> None:
+        conversation, agent = await with_agent(pilot)
+        prompt = conversation.prompt
+        await type_text(pilot, "!ls secret")
+        await pilot.press("ctrl+c")
+        await wait_for(pilot, lambda: prompt.text == "")
+        assert prompt.shell_mode
+        assert conversation.prompt_history.size == 0
+        await pilot.press("up")
+        await wait_for(pilot, lambda: prompt.text == "ls secret")
+        assert prompt.shell_mode and agent.prompts == []
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_ctrl_c_leaves_a_selection_in_the_conversation_to_be_copied(project):
+    async def steps(pilot) -> None:
+        conversation, agent = await with_agent(pilot)
+        await type_text(pilot, "go")
+        await pilot.press("enter")
+        await wait_for(pilot, lambda: agent.prompts == ["go"])
+        await type_text(pilot, "draft")
+        screen = pilot.app.screen
+        screen.get_selected_text = lambda: "selected output"
+        await pilot.press("ctrl+c")
+        await pilot.pause(0.3)
+        assert agent.cancels == 0 and conversation.prompt.text == "draft"
+        del screen.get_selected_text
+        agent.finish.set()
+        await wait_for(pilot, lambda: conversation.turn == "client")
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_quit_question_has_its_own_five_seconds(project, monkeypatch):
+    """Three presses quit, however the first two are spaced."""
+    import toad.app
+
+    now = [1000.0]
+    monkeypatch.setattr(toad.app, "monotonic", lambda: now[0])
+
+    async def steps(pilot) -> None:
+        app = pilot.app
+        conversation, agent = await with_agent(pilot)
+        conversation.post_message(messages.SessionUpdate(state="busy"))
+        await wait_for(pilot, lambda: app.busy_session_count == 1)
+        exits: list[bool] = []
+        app.exit = lambda *args, **kwargs: exits.append(True)
+        app.action_help_quit()
+        now[0] += 4.0
+        app.action_help_quit()
+        assert exits == []
+        now[0] += 2.0
+        app.action_help_quit()
+        assert exits == [True]
+
+    drive(make_app(project, mode=None), steps)

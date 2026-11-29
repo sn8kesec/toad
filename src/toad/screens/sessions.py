@@ -1,5 +1,6 @@
 from textual.app import ComposeResult
 from textual.binding import Binding
+from textual import events
 from textual.events import ScreenResume
 from textual import getters
 from textual.widget import Widget
@@ -46,7 +47,7 @@ class SessionsScreen(ToadModal[str]):
     def action_home(self) -> None:
         self.dismiss("store")
 
-    def on_key(self, event) -> None:
+    def on_key(self, event: events.Key) -> None:
         """A digit switches to the session in that position."""
         if event.character is None or event.character not in "123456789":
             return

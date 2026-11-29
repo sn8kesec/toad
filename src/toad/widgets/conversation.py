@@ -447,7 +447,7 @@ class Conversation(containers.Vertical):
             `True` if the prompt may be sent.
         """
         if text.strip().startswith("/toad:"):
-            # Handled here, and not sent to the agent
+            # Handled by `slash_command`, and never sent to the agent
             return True
         if self.agent is None:
             return True
@@ -783,6 +783,7 @@ class Conversation(containers.Vertical):
     @on(AgentFail)
     async def on_agent_fail(self, message: AgentFail) -> None:
         self.prompt.cancel_requests()
+        self._prompt_pending = False
         self.agent_ready = True
         self._agent_fail = True
         self.notify(message.message, title="Agent failure", severity="error", timeout=5)
@@ -852,40 +853,50 @@ class Conversation(containers.Vertical):
             self.prompt_history_index = 0
             if text.startswith("/") and await self.slash_command(text):
                 # Toad has processed the slash command.
-                if not text.startswith("/toad:"):
-                    self._prompt_pending = False
                 return
-            await self.post(UserInput(text))
-            self.window.scroll_end(animate=False)
-            self._loading = await self.post(Loading("Please wait..."), loading=True)
-            await asyncio.sleep(0)
+            try:
+                await self.post(UserInput(text))
+                self.window.scroll_end(animate=False)
+                self._loading = await self.post(
+                    Loading("Please wait..."), loading=True
+                )
+                await asyncio.sleep(0)
+            except BaseException:
+                # The prompt will not be sent, so the next one may be
+                self._prompt_pending = False
+                raise
             self.send_prompt_to_agent(text)
 
     @work
     async def send_prompt_to_agent(self, prompt: str) -> None:
         # A new turn. Until now, a late request of a cancelled turn is cancelled.
         self._cancelling = False
-        if self.agent is not None:
-            stop_reason: str | None = None
-            self.busy_count += 1
-            try:
-                self.turn = "agent"
-                stop_reason = await self.agent.send_prompt(prompt)
-            except jsonrpc.APIError as error:
-                from toad.widgets.markdown_note import MarkdownNote
+        if self.agent is None:
+            self._prompt_pending = False
+            return
+        stop_reason: str | None = None
+        self.busy_count += 1
+        try:
+            self.turn = "agent"
+            stop_reason = await self.agent.send_prompt(prompt)
+        except jsonrpc.APIError as error:
+            from toad.widgets.markdown_note import MarkdownNote
 
-                self.turn = "client"
+            self.turn = "client"
 
-                message = error.message or "no details were provided"
+            message = error.message or "no details were provided"
 
-                await self.post(
-                    MarkdownNote(
-                        INTERNAL_EROR.replace("$ERROR", message),
-                        classes="-stop-reason",
-                    )
+            await self.post(
+                MarkdownNote(
+                    INTERNAL_EROR.replace("$ERROR", message),
+                    classes="-stop-reason",
                 )
-            finally:
-                self.busy_count -= 1
+            )
+        finally:
+            self.busy_count -= 1
+            # On every way out, or the prompt would refuse input for good
+            self._prompt_pending = False
+            self.turn = "client"
             self.call_later(self.agent_turn_over, stop_reason)
 
     async def agent_turn_over(self, stop_reason: str | None) -> None:
@@ -1097,6 +1108,9 @@ class Conversation(containers.Vertical):
         With none of those, the key falls through to the app, which asks before
         it quits.
         """
+        if self.screen.get_selected_text():
+            # Text is selected in the conversation, so the key copies it
+            raise SkipAction()
         terminal = self._terminal
         if terminal is not None and not terminal.is_finalized:
             await self.shell.interrupt()
@@ -1104,11 +1118,15 @@ class Conversation(containers.Vertical):
         elif self.agent is not None and self.turn == "agent":
             self.action_cancel()
         elif self.prompt.text:
-            # Up brings it back
-            await self.prompt_history.append(self.prompt.text)
-            self.prompt_history_index = 0
+            # Up brings it back. A shell command stays a shell command, in its
+            # own history, so it cannot be sent to the agent by mistake.
+            if self.prompt.shell_mode:
+                await self.shell_history.append(self.prompt.text)
+                self.shell_history_index = 0
+            else:
+                await self.prompt_history.append(self.prompt.text)
+                self.prompt_history_index = 0
             self.prompt.prompt_text_area.clear()
-            self.prompt.shell_mode = False
             self.flash("Draft cleared. Press [b]up[/b] to bring it back.")
         else:
             raise SkipAction()
@@ -1560,10 +1578,11 @@ class Conversation(containers.Vertical):
                 self.post_message(
                     messages.UserInputSubmitted(self._initial_prompt[1:], shell=True)
                 )
+            elif self.accept_prompt(prompt):
+                self.post_message(messages.UserInputSubmitted(prompt, shell=False))
             else:
-                self.post_message(
-                    messages.UserInputSubmitted(self._initial_prompt, shell=False)
-                )
+                # The user sent a prompt first. This one waits in the draft.
+                self.prompt.append(prompt)
             self._initial_prompt = None
 
     def on_mouse_down(self, event: events.MouseDown) -> None:
@@ -2076,6 +2095,16 @@ class Conversation(containers.Vertical):
                 url="https://github.com/textualize/toad",
                 via="willmcgugan",
                 hashtags=["ai"],
+            )
+            return True
+
+        if command.startswith("toad:"):
+            # Never sent to the agent, so a mistyped command is not a prompt
+            self.notify(
+                f"/{command} is not a Toad command, or is not available here",
+                title="Toad command",
+                severity="error",
+                markup=False,
             )
             return True
 

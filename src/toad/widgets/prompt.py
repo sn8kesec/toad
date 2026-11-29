@@ -131,7 +131,7 @@ See on-screen instructions for details.
     app = getters.app(ToadApp)
 
     auto_completes: var[list[Option]] = var(list)
-    multi_line = var(False, bindings=True)
+    multi_line = var(False)
     shell_mode = var(False, bindings=True)
     agent_ready: var[bool] = var(False)
     path_complete: var[PathComplete] = var(Initialize(lambda obj: PathComplete()))
