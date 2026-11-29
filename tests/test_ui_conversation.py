@@ -343,8 +343,7 @@ def test_thought_scrolls_and_maximizes(project):
         await pilot.pause(0.2)
         assert thought.scroll_offset.y == 0
         app.screen.maximize(thought)
-        await pilot.pause(0.2)
-        assert thought.region.height > 20
+        await wait_for(pilot, lambda: thought.region.height > 20)
 
     drive(make_app(project, mode=None), steps)
 
