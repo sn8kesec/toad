@@ -109,7 +109,7 @@ class ToolScroll(containers.VerticalScroll):
     BINDING_GROUP_TITLE = "Changes window"
 
 
-class PermissionsScreen(ToadScreen[Answer]):
+class PermissionsScreen(ToadScreen[Answer | None]):
     BINDING_GROUP_TITLE = "Permissions"
     AUTO_FOCUS = "Question"
     CSS_PATH = "permissions.tcss"
@@ -119,6 +119,7 @@ class PermissionsScreen(ToadScreen[Answer]):
     ALLOW_GROUP = Binding.Group("Allow once/always", compact=True)
     REJECT_GROUP = Binding.Group("Reject once/always", compact=True)
     BINDINGS = [
+        Binding("escape", "later", "Decide later"),
         Binding("j", "next", "Next", group=NAVIGATION_GROUP),
         Binding("k", "previous", "Previous", group=NAVIGATION_GROUP),
         Binding(
@@ -171,6 +172,8 @@ class PermissionsScreen(ToadScreen[Answer]):
     navigator = getters.query_one("#navigator", OptionList)
     question = getters.query_one(PermissionsQuestion)
     index: var[int] = var(0)
+    ready: var[bool] = var(False, bindings=True)
+    """Have all the changes been shown? No answer is accepted before then."""
 
     def __init__(
         self,
@@ -229,7 +232,7 @@ class PermissionsScreen(ToadScreen[Answer]):
                 id="instructions",
             )
             with containers.Vertical(id="nav-container"):
-                yield PermissionsQuestion("", options=self.options)
+                yield PermissionsQuestion("", options=self.options, disabled=True)
                 yield ChangesOptionList(id="navigator")
             yield ToolScroll(id="tool-container")
 
@@ -238,8 +241,14 @@ class PermissionsScreen(ToadScreen[Answer]):
     def action_select_kind(self, kind: str | tuple[str]) -> None:
         self.question.action_select_kind(kind)
 
+    def action_later(self) -> None:
+        """Close without an answer. The request stays open."""
+        self.dismiss(None)
+
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action == "select_kind":
+            if not self.ready:
+                return False
             kinds = {
                 answer.kind
                 for answer in self.question.options
@@ -264,17 +273,17 @@ class PermissionsScreen(ToadScreen[Answer]):
         self.navigator.highlighted = 0
 
         self._add_diffs()
-        self.question.focus()
 
     @work
     async def _add_diffs(self) -> None:
-        """Add any diffs given in the constructor."""
-        if self.diffs is None:
-            return
-        diffs = self.diffs[:]
+        """Add any diffs given in the constructor, then accept an answer."""
+        diffs = (self.diffs or [])[:]
         self.diffs = None
         for diff in diffs:
             await self.add_diff(*diff)
+        self.ready = True
+        self.question.disabled = False
+        self.question.focus()
 
     async def add_diff(
         self, path1: str, path2: str, before: str | None, after: str
@@ -304,8 +313,12 @@ class PermissionsScreen(ToadScreen[Answer]):
 
     @on(Question.Answer)
     def on_question_answer(self, event: Question.Answer) -> None:
+        if not self.ready:
+            return
+
         def dismiss():
-            self.dismiss(event.answer)
+            if self.is_attached:
+                self.dismiss(event.answer)
 
         self.set_timer(0.4, dismiss)
 

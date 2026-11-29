@@ -27,6 +27,7 @@ from toad.widgets.highlighted_textarea import HighlightedTextArea
 from toad.widgets.condensed_path import CondensedPath
 from toad.widgets.path_search import PathSearch
 from toad.widgets.plan import Plan
+from toad.answer import Answer
 from toad.widgets.question import Ask, Question
 from toad.widgets.slash_complete import SlashComplete
 from toad.messages import UserInputSubmitted
@@ -333,6 +334,10 @@ See on-screen instructions for details.
             self.move_cursor(location, select=select)
 
     async def action_tab_complete(self) -> None:
+        prompt = self.query_ancestor(Prompt)
+        if prompt.request is not None:
+            prompt.action_focus_request()
+            return
         if not self.shell_mode:
             return
 
@@ -449,6 +454,7 @@ class Prompt(containers.VerticalGroup):
 
     BINDINGS = [
         Binding("escape", "dismiss", "Dismiss", show=False),
+        Binding("tab", "focus_request", "Answer request", show=False),
     ]
 
     PROMPT_NULL = " "
@@ -531,6 +537,92 @@ class Prompt(containers.VerticalGroup):
         self.app.terminal_alert()
         if self._ask is None:
             self._ask = self.ask_queue.pop(0)
+        else:
+            self._update_request_titles()
+
+    @property
+    def request(self) -> Ask | None:
+        """The request on display, if it has not been answered."""
+        ask = self._ask
+        return None if ask is None or ask.answered else ask
+
+    def _update_request_titles(self) -> None:
+        ask = self._ask
+        if ask is None:
+            return
+        pending = 1 + len(self.ask_queue)
+        question = self.question
+        question.border_title = (
+            f"Approval request 1 of {pending}" if pending > 1 else "Approval request"
+        )
+        if question.has_focus:
+            question.border_subtitle = "esc back to the prompt"
+        elif ask.review is not None:
+            question.border_subtitle = "tab review changes"
+        else:
+            question.border_subtitle = "tab answer"
+
+    @on(events.DescendantFocus, "Question")
+    @on(events.DescendantBlur, "Question")
+    def on_question_focus_change(self) -> None:
+        self.call_after_refresh(self._update_request_titles)
+
+    def action_focus_request(self) -> None:
+        """Move to the request on display. This is the only way it gets the keyboard."""
+        if (ask := self.request) is None:
+            raise SkipAction()
+        if self.question.has_focus:
+            self.prompt_text_area.focus()
+        elif ask.review is not None:
+            ask.review(ask)
+        else:
+            self.question.focus()
+
+    @on(events.Click, "Question")
+    def on_question_click(self) -> None:
+        if (ask := self.request) is not None and ask.review is not None:
+            ask.review(ask)
+
+    def answer(self, ask_id: int, answer: Answer | None) -> None:
+        """Answer the request on display.
+
+        Args:
+            ask_id: Id of the request the answer was given for.
+            answer: The answer, or `None` to cancel the request.
+        """
+        ask = self._ask
+        if ask is None or ask.id != ask_id or ask.answered:
+            return
+        ask.answered = True
+        if ask.callback is not None:
+            ask.callback(answer)
+        self.set_timer(0.3, lambda: self._next_request(ask_id))
+
+    def _next_request(self, ask_id: int) -> None:
+        """Replace an answered request with the next in the queue."""
+        if self._ask is None or self._ask.id != ask_id:
+            return
+        if self.question.has_focus:
+            # The next request does not inherit the keyboard
+            self.prompt_text_area.focus()
+        self._ask = self.ask_queue.pop(0) if self.ask_queue else None
+        self.app.terminal_alert(False)
+
+    def cancel_requests(self) -> None:
+        """Cancel every open request, such as when the turn or the agent ends."""
+        asks = [ask for ask in (self._ask, *self.ask_queue) if ask is not None]
+        self.ask_queue.clear()
+        for ask in asks:
+            self.app.terminal_alert(False)
+            if ask.screen is not None:
+                ask.screen.dismiss(None)
+            if not ask.answered:
+                ask.answered = True
+                if ask.callback is not None:
+                    ask.callback(None)
+        if self.question.has_focus:
+            self.prompt_text_area.focus()
+        self._ask = None
 
     @on(events.Click, "ModeInfo")
     def on_click(self):
@@ -598,12 +690,11 @@ class Prompt(containers.VerticalGroup):
         )
 
     def watch__ask(self, ask: Ask | None) -> None:
+        # A request never takes the keyboard. See `action_focus_request`.
         self.set_class(ask is not None, "-mode-ask")
-        if ask is None:
-            self.prompt_text_area.focus()
-        else:
+        if ask is not None:
             self.question.update(ask)
-            self.question.focus()
+            self._update_request_titles()
 
     def update_prompt(self):
         """Update the prompt according to the current mode."""
@@ -634,10 +725,7 @@ class Prompt(containers.VerticalGroup):
             self.prompt_text_area.highlight_language = "markdown"
 
     def focus(self, scroll_visible: bool = True) -> Self:
-        if self._ask is not None:
-            self.question.focus()
-        else:
-            self.query(HighlightedTextArea).focus()
+        self.query(HighlightedTextArea).focus()
         return self
 
     def append(self, text: str) -> None:
@@ -726,19 +814,8 @@ class Prompt(containers.VerticalGroup):
     def on_question_answer(self, event: Question.Answer) -> None:
         """Question has been answered."""
         event.stop()
-
-        def remove_question() -> None:
-            """Remove the question and restore the text prompt."""
-            if self.ask_queue:
-                self._ask = self.ask_queue.pop(0)
-            else:
-                self._ask = None
-            self.app.terminal_alert(False)
-
-        if self._ask is not None and (callback := self._ask.callback) is not None:
-            callback(event.answer)
-
-        self.set_timer(0.3, remove_question)
+        if event.ask_id is not None:
+            self.answer(event.ask_id, event.answer)
 
     def suggest(self, suggestion: str) -> None:
         if suggestion.startswith(self.text) and self.text != suggestion:
@@ -747,8 +824,8 @@ class Prompt(containers.VerticalGroup):
     def compose(self) -> ComposeResult:
         yield PathSearch(self.project_path).data_bind(root=Prompt.project_path)
         yield SlashComplete().data_bind(slash_commands=Prompt.slash_commands)
+        yield Question()
         with PromptContainer(id="prompt-container"):
-            yield Question()
             with containers.HorizontalGroup(id="text-prompt"):
                 yield Label(self.PROMPT_AI, id="prompt", markup=False)
                 yield PromptTextArea().data_bind(
@@ -770,6 +847,10 @@ class Prompt(containers.VerticalGroup):
         return True
 
     def action_dismiss(self) -> None:
+        if self.question.has_focus:
+            # Back to the draft. The request stays open.
+            self.prompt_text_area.focus()
+            return
         if self.prompt_text_area.suggestion:
             self.prompt_text_area.suggestion = ""
             return

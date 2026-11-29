@@ -53,6 +53,14 @@ FAULTS = [
     "scan_ignores_cancel",
 ]
 
+# Cases whose fault is fixed. The rest are expected failures until their fix.
+FIXED = {
+    "permission_dropped",
+    "no_options",
+    "double_enter",
+    "typing_answers_permission",
+}
+
 TIMEOUT = 60
 
 
@@ -98,8 +106,19 @@ def run_case(name: str, directory: Path) -> dict[str, Any]:
     return {**result, "stderr": errors}
 
 
-@pytest.mark.parametrize("name", [*CRASHES, *FAULTS])
-@pytest.mark.xfail(raises=KnownFault, strict=True)
+@pytest.mark.parametrize(
+    "name",
+    [
+        (
+            name
+            if name in FIXED
+            else pytest.param(
+                name, marks=pytest.mark.xfail(raises=KnownFault, strict=True)
+            )
+        )
+        for name in (*CRASHES, *FAULTS)
+    ],
+)
 def test_fault(name: str, tmp_path: Path) -> None:
     result = run_case(name, tmp_path)
     if name in CRASHES:

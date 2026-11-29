@@ -231,6 +231,8 @@ def test_only_a_new_file(project):
         request(conversation, [*TEXT_CONTENT, new], "execute")
         question = conversation.prompt.query_one(Question)
         await wait_for(pilot, lambda: question.query("DiffView"))
+        conversation.prompt.cancel_requests()
+        await pilot.pause()
         request(conversation, [new], "edit")
         await wait_for_diff(pilot)
         assert labels(pilot.app.screen) == ["created.py"]

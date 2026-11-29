@@ -412,6 +412,13 @@ Prompt {
     Question {
         
         display: none;
+        border: round $ui-line;
+        border-title-color: $text-warning;
+        border-subtitle-color: $ui-muted;
+        margin: 0;
+        &:focus {
+            border: round $ui-focus-alt;
+        }
         #title {
             width: 1fr;            
         }
@@ -457,9 +464,6 @@ Prompt {
         Question {
             display: block;            
         }
-        #text-prompt {
-            display: none;
-        }
     }
 
     PromptContainer {       
@@ -503,11 +507,6 @@ Prompt {
         &:focus {
             border: none;
         }
-    }
-
-    # Approval requests
-    &.-mode-ask #prompt-container {
-        margin: 0 0 1 0;
     }
 
     &.-working-directory-out-of-bounds #info-container CondensedPath {        
