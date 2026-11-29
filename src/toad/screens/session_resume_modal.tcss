@@ -11,7 +11,7 @@ SessionResumeModal {
         padding: 0 1 0 0;
         max-width: 100;
         height: auto;
-        border: thick $primary 20%;
+        border: round $ui-line;
 
         Markdown {
             MarkdownH1 {

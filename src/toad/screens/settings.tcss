@@ -11,7 +11,7 @@ SettingsScreen {
     #contents {
         width: 50%;
         padding: 0 1;    
-        background: black 10%;                    
+        background: $ui-raised;                    
         & > VerticalScroll {
             overflow: hidden scroll;
         }
@@ -29,22 +29,8 @@ SettingsScreen {
         margin: 1 0 0 0;        
     }
 
-    Input,Select SelectCurrent, Checkbox,TextArea {
-        border: tall black 20%;
-        &:focus {
-            border: tall $primary;
-        }
-    }
-    Select:focus > SelectCurrent {        
-        border: tall $primary;        
-    }
-
     .input {
         margin: 1 0 1 0;        
-    }
-
-    Input.-invalid {
-        border: tall $error 60%;
     }
 
     TextArea {
@@ -64,14 +50,11 @@ SettingsScreen {
     }
 
     .setting-object {        
-        border: tall $secondary-muted;
-        &:light {
-            border: tall $foreground 20%;
-        }   
+        border: round $ui-line;
         padding: 0 1;
         
         &:focus-within {
-            border: tall $secondary;         
+            border: round $ui-muted;         
         }
         .heading {
             margin-bottom: 1;
@@ -93,7 +76,7 @@ SettingsScreen {
         text-style: bold;
     }
     .help {
-        color: $text-muted;        
+        color: $ui-muted;        
         padding: 0 0 0 1;
     }
 

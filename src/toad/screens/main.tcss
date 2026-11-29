@@ -6,10 +6,10 @@ Note,MarkdownNote {
         width: auto;
     }
     &.-error {
-        border: heavy $error;
+        border: round $error;
     }    
     &.-stop-reason {        
-        border: wide $error 50%;        
+        border: round $error 50%;        
         padding: 0 1;
         MarkdownH2 {           
             margin: 1 0 1 0;
@@ -19,7 +19,7 @@ Note,MarkdownNote {
 
 
 Menu {
-    border: round $accent;
+    border: round $ui-line;
     background: transparent;
 }
 
@@ -139,8 +139,8 @@ Conversation {
     }
 
     AgentThought {
-        background: $primary-muted 20%;
-        color: $text-primary;        
+        background: $ui-raised;
+        color: $ui-muted;        
         min-height: 1;        
         margin: 1 1 1 0;              
         padding:  0 1 0 1;
@@ -170,7 +170,7 @@ Conversation {
             }
         }
         &:focus {
-            border: tall $primary;
+            border: round $ui-focus;
         }
     }
 
@@ -233,7 +233,7 @@ Conversation {
 
     ShellResult {        
         border-left: blank $primary;
-        background: $foreground 4%;        
+        background: $ui-raised;        
         padding: 1 0;   
         margin: 1 1 1 0; 
         #prompt {
@@ -253,33 +253,28 @@ Conversation {
 
     TerminalTool {
         height: auto;   
-        border: panel $primary 50%;                  
+        border: round $ui-line;                  
         border-title-color: $text-primary;
-        background: $primary 10%;        
+        background: transparent;        
         padding: 1 1 0 1;              
         border-title-style: bold;
 
         &.-success {            
-            border: panel $success-muted;                  
             border-title-color: $text-success;
-            background: $success 7%;        
             opacity: 90%;
             border-title-style: not bold;                                 
             &:light {
-                border: panel $success 50%;                  
                 border-title-color: auto 90%;
             }
         }
         
 
         &.-error {            
-            border: panel $error-muted;                  
+            border: round $error-muted;                  
             border-title-color: $text-error;
-            background: $error 7%;        
             opacity: 90%;
             border-title-style: not bold;                                 
             &:light {
-                border: panel $error-muted;                  
                 border-title-color: auto 90%;
             }
         }
@@ -288,7 +283,7 @@ Conversation {
          
     UserInput {        
         border-left: blank $secondary;
-        background: $secondary 15%;
+        background: $ui-raised;
         padding: 1 1 1 0;   
         margin: 1 1 1 0; 
         Markdown {            
@@ -340,7 +335,7 @@ Prompt {
    
     &.-shell-mode {
         #prompt-container:focus-within {
-            border: tall $primary;
+            border: round $ui-focus;
         }
     }    
 
@@ -353,8 +348,13 @@ Prompt {
             margin: 0 1;
             padding: 0 1;
         }
+        background: $background;
         OptionList,FuzzyPathOptionList {
             border: none;
+            background: $ui-raised;
+            &:focus {
+                border: none;
+            }
             height: 1fr;           
             padding: 0;
             margin: 0 1;                     
@@ -446,20 +446,14 @@ Prompt {
     }
 
     PromptContainer {       
-        &:dark {
-            background: black 10%;
-        }
-        &:light {
-            background: white 40%;
-        }
         height: auto;
         margin: 0 0 1 0;
-        border: tall transparent;
+        border: round $ui-line;
         border-subtitle-align: left;
         border-subtitle-style: reverse;
         
         &:focus-within {
-            border: tall $secondary;            
+            border: round $ui-focus-alt;            
             #prompt {
                 text-opacity: 100%;
             }
@@ -477,10 +471,38 @@ Prompt {
             height: auto;
             max-height: 50vh;
 
+            &:focus {
+                border: none;
+            }
             &:blur {
                 text-opacity: 0.5;
             }
         }
+    }
+
+    #info-container ModeSwitcher {
+        border: none;
+        background: $ui-raised;
+        &:focus {
+            border: none;
+        }
+    }
+
+    # Approval requests
+    &.-mode-ask #prompt-container {
+        border: tall transparent;
+        &:dark {
+            background: black 10%;
+        }
+        &:light {
+            background: white 40%;
+        }
+        &:focus-within {
+            border: tall $secondary;
+        }
+    }
+    &.-mode-ask.-shell-mode #prompt-container:focus-within {
+        border: tall $primary;
     }
 
     &.-working-directory-out-of-bounds #info-container CondensedPath {        
@@ -548,7 +570,6 @@ ModeSwitcher {
 
     max-height: 50vh;
         
-    border: none;
     padding: 0;
     width: auto;    
     max-width: 100;
@@ -579,7 +600,7 @@ MainScreen {
     layers: sidebar screen base;    
 
     SideBar {        
-        border-right: tall black 10%;
+        border-right: solid $ui-line;
         background: transparent;        
         dock: left;
 
@@ -612,6 +633,11 @@ MainScreen {
 
 
         Collapsible {   
+            background: transparent;
+            border-top: blank;
+            &:focus-within {
+                background-tint: transparent;
+            }
         
             width: 1fr;                  
             height: 1fr;              

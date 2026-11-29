@@ -31,6 +31,7 @@ from toad.settings_schema import SCHEMA
 from toad.version import VersionMeta
 from toad import paths
 from toad import atomic
+from toad.ui_tokens import get_tokens
 from toad.session_tracker import SessionTracker, SessionDetails
 
 if TYPE_CHECKING:
@@ -310,6 +311,10 @@ class ToadApp(App, inherit_bindings=False):
         self.project_dir = Path(project_dir or "./").expanduser().resolve()
         self.start_time = monotonic()
         """Time app was started."""
+
+    def get_css_variables(self) -> dict[str, str]:
+        variables = super().get_css_variables()
+        return {**variables, **get_tokens(variables)}
 
     @property
     def config_path(self) -> Path:

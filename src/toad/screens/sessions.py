@@ -1,7 +1,6 @@
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.events import ScreenResume
-from textual.screen import ModalScreen
 from textual import getters
 from textual.widget import Widget
 from textual import widgets
@@ -10,6 +9,7 @@ from textual import on
 
 
 from toad.app import ToadApp
+from toad.screens.base import ToadModal
 from toad.widgets.grid_select import GridSelect
 from toad.widgets.session_grid_select import SessionGridSelect
 from toad.widgets.session_summary import SessionSummary
@@ -18,7 +18,7 @@ from toad.widgets.session_summary import SessionSummary
 INSTRUCTIONS_NO_SESSIONS = "Your sessions will be shown here."
 
 
-class SessionsScreen(ModalScreen[str]):
+class SessionsScreen(ToadModal[str]):
     CSS_PATH = "sessions.tcss"
     BINDINGS = [Binding("escape", "dismiss", "Dismiss")]
 

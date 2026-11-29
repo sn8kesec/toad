@@ -7,6 +7,7 @@ import json
 from typing import Any, Awaitable, Callable
 
 import pytest
+from textual.color import Color
 from textual.css.query import NoMatches
 from textual.geometry import Region
 from textual.widgets import Button, Checkbox, Footer, Input, Label, Select
@@ -26,6 +27,12 @@ from toad.screens.sessions import SessionsScreen
 from toad.screens.settings import SettingsScreen
 from toad.screens.store import LauncherGridSelect, LauncherItem, StoreScreen
 from toad.settings_schema import SCHEMA
+from toad.ui_tokens import (
+    CONTROL_CONTRAST,
+    TEXT_CONTRAST,
+    contrast_ratio,
+    readable,
+)
 from toad.widgets.grid_select import GridSelect
 from toad.widgets.question import Question
 from toad.widgets.side_bar import SideBar
@@ -56,9 +63,21 @@ def drive(
     async def run() -> None:
         async with app.run_test(size=size) as pilot:
             await pilot.pause()
-            await steps(pilot)
+            try:
+                await steps(pilot)
+            finally:
+                # A pending question blinks the title, which can outlive the screens
+                if (timer := app._terminal_title_flash_timer) is not None:
+                    timer.stop()
 
     asyncio.run(run())
+
+
+def screen_text(app: ToadApp) -> str:
+    return "\n".join(
+        "".join(segment.text for segment in strip)
+        for strip in app.screen._compositor.render_strips()
+    )
 
 
 @pytest.fixture
@@ -307,6 +326,7 @@ def test_directory_edit(project):
         await pilot.pause()
         directory_input = pilot.app.screen.query_one(DirectoryInput)
         assert directory_input.has_focus
+        assert directory_input.content_size.height == 1
         directory_input.value = str(project / "src")
         await pilot.press("enter")
         await pilot.pause()
@@ -462,6 +482,39 @@ def test_agent_supplied_tool_title_is_literal(project):
     drive(make_app(project, mode=None), steps)
 
 
+@pytest.mark.parametrize("opener, query", [("/", "SlashComplete"), ("@", "PathSearch")])
+def test_prompt_search_shows_typed_text(project, opener, query):
+    async def steps(pilot) -> None:
+        screen = pilot.app.screen
+        await wait_for(pilot, lambda: screen.conversation.prompt.has_focus_within)
+        await pilot.press(opener)
+        await wait_for(pilot, lambda: screen.query_one(f"{query} Input").has_focus)
+        await pilot.press(*"zqj")
+        await wait_for(pilot, lambda: "zqj" in screen_text(pilot.app))
+        assert screen.query_one(f"{query} Input").content_size.height == 1
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_prompt_shows_typed_text_and_mode(project):
+    async def steps(pilot) -> None:
+        screen = pilot.app.screen
+        prompt = screen.conversation.prompt
+        container = prompt.query_one("#prompt-container")
+        await wait_for(pilot, lambda: prompt.has_focus_within)
+        await pilot.press(*"zqj")
+        await pilot.pause()
+        assert "zqj" in screen_text(pilot.app)
+        assert prompt.prompt_text_area.styles.border_top[0] == ""
+        agent_border = container.styles.border_top[1]
+        prompt.shell_mode = True
+        await pilot.pause()
+        # Shell mode must look different from agent mode
+        assert container.styles.border_top[1] != agent_border
+
+    drive(make_app(project, mode=None), steps)
+
+
 # --- Permissions --------------------------------------------------------------
 
 ANSWER_KEYS = [
@@ -518,8 +571,7 @@ def test_diff_permission_answers(project, monkeypatch, keys, expected):
 
     async def steps(pilot) -> None:
         future = request(pilot.app.screen.conversation, diff_content(), "edit")
-        await wait_for(pilot, lambda: isinstance(pilot.app.screen, PermissionsScreen))
-        await wait_for(pilot, lambda: pilot.app.screen.query("DiffView"))
+        await wait_for_diff(pilot)
         question = pilot.app.screen.question
         assert question.has_focus and question.selection == 0
         assert not future.done()
@@ -560,6 +612,8 @@ def test_permission_click_highlights_without_submitting(project, content, kind):
                 else conversation.prompt.query_one(Question).has_focus
             ),
         )
+        if kind == "edit":
+            await wait_for_diff(pilot)
         question = pilot.app.screen.query(Question).last()
         await wait_for(pilot, lambda: len(question.query("Option")) == 4)
         await pilot.pause()
@@ -575,7 +629,7 @@ def test_permission_click_highlights_without_submitting(project, content, kind):
 def test_permission_options_are_reachable_and_ordered(project, size):
     async def steps(pilot) -> None:
         request(pilot.app.screen.conversation, diff_content(), "edit")
-        await wait_for(pilot, lambda: isinstance(pilot.app.screen, PermissionsScreen))
+        await wait_for_diff(pilot)
         await pilot.pause(0.2)
         screen = pilot.app.screen
         options = list(screen.question.query("Option"))
@@ -601,6 +655,13 @@ def test_dangerous_shell_command_is_highlighted(project):
         assert not any("error" in style for style in styles(safe))
 
     drive(make_app(project, mode=None), steps)
+
+
+async def wait_for_diff(pilot) -> None:
+    """Wait for the permission screen to finish adding diffs."""
+    await wait_for(pilot, lambda: isinstance(pilot.app.screen, PermissionsScreen))
+    await wait_for(pilot, lambda: pilot.app.screen.query("DiffView"))
+    await wait_for(pilot, lambda: pilot.app.screen.navigator.option_count > 0)
 
 
 async def open_install_prompt(pilot) -> tuple[AgentModal, str]:
@@ -646,19 +707,11 @@ def test_install_runs_the_edited_command(project, side_effects):
     drive(make_app(project), steps)
 
 
-def screen_text(app: ToadApp) -> str:
-    return "\n".join(
-        "".join(segment.text for segment in strip)
-        for strip in app.screen._compositor.render_strips()
-    )
-
-
 @pytest.mark.parametrize("size", SIZES)
 def test_diff_permission_shows_file_and_lines(project, size):
     async def steps(pilot) -> None:
         request(pilot.app.screen.conversation, diff_content(), "edit")
-        await wait_for(pilot, lambda: isinstance(pilot.app.screen, PermissionsScreen))
-        await wait_for(pilot, lambda: pilot.app.screen.query("DiffView"))
+        await wait_for_diff(pilot)
         await pilot.pause(0.2)
         text = screen_text(pilot.app)
         for shown in ("src/upload.py", "send_once()", "send_again()"):
@@ -736,6 +789,58 @@ def test_settings_change_is_saved(project):
     drive(make_app(project), steps)
 
 
+# --- Colors ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("theme", THEMES)
+def test_token_contrast(theme):
+    app = ToadApp()
+    app.theme = theme
+    variables = app.get_css_variables()
+    for surface in ("background", "ui-raised"):
+        background = Color.parse(variables[surface])
+        for token, minimum in (
+            ("foreground", TEXT_CONTRAST),
+            ("ui-muted", TEXT_CONTRAST),
+            ("ui-focus", CONTROL_CONTRAST),
+            ("ui-focus-alt", CONTROL_CONTRAST),
+        ):
+            ratio = contrast_ratio(Color.parse(variables[token]), background)
+            assert ratio >= minimum, (token, surface, ratio)
+    thumb = Color.parse(variables["scrollbar"])
+    track = Color.parse(variables["scrollbar-background"])
+    assert contrast_ratio(thumb, track) >= CONTROL_CONTRAST
+
+
+@pytest.mark.parametrize("theme", ["ansi-dark", "ansi-light"])
+def test_tokens_exist_on_ansi_themes(theme):
+    app = ToadApp()
+    app.theme = theme
+    variables = app.get_css_variables()
+    for token in (
+        "ui-raised",
+        "ui-line",
+        "ui-muted",
+        "ui-focus",
+        "ui-focus-alt",
+    ):
+        assert variables[token]
+
+
+def test_contrast_ratio():
+    assert contrast_ratio(Color.parse("#000"), Color.parse("#fff")) == pytest.approx(21)
+    assert contrast_ratio(Color.parse("#767676"), Color.parse("#fff")) == pytest.approx(
+        4.54, abs=0.01
+    )
+
+
+def test_readable_continues_past_a_weak_color():
+    background = Color.parse("#808080")
+    weak = Color.parse("#8a8a8a")
+    color = readable(weak, weak, (background,), TEXT_CONTRAST)
+    assert contrast_ratio(color, background) >= TEXT_CONTRAST
+
+
 # --- Help panel ---------------------------------------------------------------
 
 
@@ -778,7 +883,7 @@ def test_help_panel_lists_conversation_and_permission_keys(project):
         )
         await pilot.press("f1")
         request(pilot.app.screen.conversation, diff_content(), "edit")
-        await wait_for(pilot, lambda: isinstance(pilot.app.screen, PermissionsScreen))
+        await wait_for_diff(pilot)
         assert_listed(
             await help_text(pilot),
             "Allow once",
@@ -825,3 +930,62 @@ def test_screens_mount(project, theme):
         assert isinstance(app.screen, MainScreen)
 
     drive(make_app(project), steps)
+
+
+def test_approval_screens_do_not_use_shared_control_styles():
+    for screen in (PermissionsScreen, CommandEditModal, ActionModal):
+        assert not {"ToadScreen", "ToadModal"} & screen._css_type_names
+    for screen in (
+        MainScreen,
+        StoreScreen,
+        SettingsScreen,
+        SessionsScreen,
+        AgentModal,
+        SessionResumeModal,
+    ):
+        assert {"ToadScreen", "ToadModal"} & screen._css_type_names
+
+
+def test_inline_approval_keeps_its_own_style(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        container = conversation.prompt.query_one("#prompt-container")
+        await pilot.pause()
+        assert container.styles.border_top[0] == "round"
+        request(conversation, TEXT_CONTENT, "execute")
+        question = conversation.prompt.query_one(Question)
+        await wait_for(pilot, lambda: question.display and question.has_focus)
+        await pilot.pause()
+        assert container.styles.border_top[0] == "tall"
+        assert container.styles.background == Color(0, 0, 0, 0.1)
+        # The approval background is translucent, so what is behind it matters
+        assert conversation.has_class("-column")
+        assert conversation.styles.background == Color(0, 0, 0, 0.07)
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_help_on_approval_screen_keeps_its_own_style(project):
+    async def steps(pilot) -> None:
+        pilot.app.push_screen(PermissionsScreen(PERMISSION_OPTIONS, [PERMISSION_DIFF]))
+        await wait_for_diff(pilot)
+        await pilot.press("f1")
+        await wait_for(pilot, lambda: pilot.app.screen.query("HelpPanel"))
+        panel = pilot.app.screen.query("HelpPanel").first()
+        assert panel.styles.border_left == ("solid", Color(255, 255, 255, 0.07))
+
+    drive(make_app(project), steps)
+
+
+def test_mode_switcher_has_no_border(project):
+    async def steps(pilot) -> None:
+        from toad.widgets.prompt import ModeSwitcher
+
+        switcher = pilot.app.screen.query_one(ModeSwitcher)
+        raised = Color.parse(pilot.app.get_css_variables()["ui-raised"])
+        switcher.focus()
+        await pilot.pause()
+        assert switcher.styles.border_top[0] == ""
+        assert switcher.styles.background == raised
+
+    drive(make_app(project, mode=None), steps)

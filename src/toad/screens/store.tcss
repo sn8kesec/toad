@@ -2,7 +2,6 @@
 StoreScreen {    
 
     #container {
-        hatch: right $primary 15%;   
         overflow: hidden auto;
     }
 
@@ -18,7 +17,7 @@ StoreScreen {
     .sponsor-me {        
         padding: 0 1;
         color: $text 70%;   
-        border: tall blank;     
+        border: blank;     
     }
     Footer {    
         .footer-key--key {            
@@ -29,7 +28,7 @@ StoreScreen {
 
     DirectoryDisplay {
         padding: 0 1 0 2;
-        border-bottom: solid $foreground 10%;
+        border-bottom: solid $ui-line;
 
         
         CondensedPath {
@@ -48,8 +47,7 @@ StoreScreen {
         dock: top;        
         #title-grid {
             margin: 0 1;
-            border: block black 20%;
-            background: black 20%;
+            border: round $ui-line;
             grid-size: 2 1;            
             height: auto;
             grid-columns: 24 1fr;
@@ -74,14 +72,14 @@ StoreScreen {
         margin: 0 0;    
 
         &.-highlight {
-            background: $panel;
-            border: tall $primary 30%;
+            background: $ui-raised;
+            border: blank;
         }
 
         &:focus * {
             &.-highlight {
-                background: $panel;
-                border: tall $primary;
+                background: $background;
+                border: round $ui-focus;
             }
         }         
 
@@ -89,7 +87,7 @@ StoreScreen {
 
     GridSelect {        
         margin: 0 1;
-        border: round $secondary 50%;
+        border: round $ui-line;
         keyline: none
     }
 
@@ -101,10 +99,10 @@ StoreScreen {
     
     AgentItem {
         height: auto;             
-        border: tall transparent;
+        border: blank;
         padding: 0 1    ;        
         &:hover {
-            background: $panel;
+            background: $ui-raised;
         }
         pointer: pointer;
 
@@ -142,10 +140,10 @@ StoreScreen {
 
     LauncherItem {
         height: auto;               
-        border: tall transparent;
+        border: blank;
         padding: 0 1;
         &:hover {
-            background: $panel;
+            background: $ui-raised;
         }
         pointer: pointer;
         Digits {
@@ -183,7 +181,7 @@ AgentModal {
         padding: 0 1 0 0;
         max-width: 100;
         height: auto;
-        border: thick $primary 20%;
+        border: round $ui-line;
 
         DescriptionContainer {
             height: auto;
@@ -199,7 +197,7 @@ AgentModal {
             }
             
             &:focus {
-                background: $primary 7%;                
+                background: $ui-raised;                
             }
         }
 

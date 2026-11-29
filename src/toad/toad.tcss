@@ -123,7 +123,7 @@ Footer {
 
     .footer-key--description {
         padding: 0 1 0 0;
-        color: $text-muted;
+        color: $ui-muted;
         background: $footer-description-background;
     }
 
@@ -145,7 +145,7 @@ Footer {
         }
     }
     FooterLabel {
-        color: $text-muted;
+        color: $ui-muted;
         background: $footer-description-background;
     }
 
@@ -251,6 +251,101 @@ SessionsTabs {
             &.-current {
                 text-style: not dim;                
             }
+        }
+    }
+}
+
+# Controls on every screen except those that ask for approval (PermissionsScreen,
+# CommandEditModal, and ActionModal), which do not use these base classes.
+ToadScreen, ToadModal {
+
+    HelpPanel {
+        border-left: solid $ui-line;
+        #widget-help {
+            border: round $ui-line;
+        }
+    }
+
+    Toast.-information {
+        border: round $ui-line;
+    }
+
+    Input, TextArea, OptionList, SelectCurrent, ToggleButton {
+        border: round $ui-line;
+        # A filled background would show square corners behind the border
+        background: transparent;
+        &:focus {
+            border: round $ui-focus;
+            background-tint: transparent;
+        }
+    }
+
+    Input.-invalid {
+        border: round $error;
+    }
+
+    # A border would leave no room for text
+    .-textual-compact, .-textual-compact:focus, Input.-textual-compact.-invalid {
+        border: none;
+    }
+
+
+    Select:focus > SelectCurrent {
+        border: round $ui-focus;
+        background-tint: transparent;
+    }
+
+    Select > SelectOverlay, Select > SelectOverlay:focus {
+        border: round $ui-focus;
+        background: $background;
+    }
+
+    DataTable {
+        background: transparent;
+        & > .datatable--header {
+            background: $ui-raised;
+            color: $ui-muted;
+        }
+        & > .datatable--even-row, & > .datatable--odd-row {
+            background: transparent;
+        }
+    }
+
+    # Hide the mark when off
+    ToggleButton > .toggle--button {
+        color: $panel;
+        background: $panel;
+    }
+    ToggleButton.-on > .toggle--button {
+        color: $text-success;
+        background: $panel;
+    }
+
+    Button {
+        border: round $ui-line;
+        background: transparent;
+        color: $foreground;
+        &:hover {
+            border: round $ui-muted;
+            background: $ui-raised;
+        }
+        &:focus {
+            border: round $ui-focus;
+        }
+        &.-active {
+            border: round $ui-focus;
+            background: $ui-raised;
+        }
+        &.-primary {
+            border: round $ui-focus;
+            text-style: bold;
+            &:focus {
+                text-style: $button-focus-text-style;
+            }
+        }
+        &:disabled {
+            color: $ui-muted;
+            border: round $ui-line;
         }
     }
 }

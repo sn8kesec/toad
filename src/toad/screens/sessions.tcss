@@ -17,7 +17,7 @@ SessionsScreen {
     .instructions {
         width: auto;
         margin: 1 1;
-        color: $text-muted;
+        color: $ui-muted;
         text-style: italic;
     }
 
@@ -32,8 +32,8 @@ SessionsScreen {
     }
 
     SessionSummary {       
-        border: blank transparent;
-        background: black 10%;
+        border: blank;
+        background: $ui-raised;
         width: auto;
             
         margin: 0;
@@ -46,7 +46,7 @@ SessionsScreen {
         }
         
         &.-highlight {                           
-            border: round $primary;            
+            border: round $ui-focus;            
         }
     
         CondensedPath {
