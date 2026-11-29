@@ -405,6 +405,16 @@ class PathSearch(containers.VerticalGroup):
 
     @work(exclusive=True)
     async def refresh_paths(self):
+        from textual.css.query import NoMatches
+
+        try:
+            await self._refresh_paths()
+        except NoMatches:
+            # The session closed during the scan. Any other error is raised.
+            if self.is_attached and self.query(FuzzyPathOptionList):
+                raise
+
+    async def _refresh_paths(self) -> None:
         self.option_list.set_loading(True)
         root = self.root
         try:
