@@ -8,7 +8,9 @@ from __future__ import annotations
 
 from contextlib import suppress
 import json
+import os
 from pathlib import Path
+import signal
 import stat
 import subprocess
 import sys
@@ -85,6 +87,10 @@ def run_case(name: str, directory: Path) -> dict[str, Any]:
         except subprocess.TimeoutExpired:
             kill_tree(process)
             output = b""
+        finally:
+            # Processes that are no longer descendants
+            with suppress(ProcessLookupError, PermissionError):
+                os.killpg(process.pid, signal.SIGKILL)
         stderr.seek(0)
         errors = stderr.read().decode("utf-8", "replace")[-2000:]
     lines = output.decode("utf-8", "replace").strip().splitlines()
@@ -115,6 +121,10 @@ def test_crash_report_has_no_session_text() -> None:
     private_code = compile("def fail(error): raise error", marker, "exec")
     scope: dict[str, Any] = {}
     exec(private_code, scope)
+    # A known file does not make the name of the code safe
+    scope["fail"].__code__ = scope["fail"].__code__.replace(
+        co_filename=crash_report.__file__, co_qualname=marker, co_name=marker
+    )
 
     def fail(text: str) -> None:
         local = text

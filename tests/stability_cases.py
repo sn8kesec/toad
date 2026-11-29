@@ -40,7 +40,7 @@ def case(function):
     return function
 
 
-def finish(outcome: str, detail: str = "", functions: list[str] = []) -> NoReturn:
+def finish(outcome: str, detail: str = "", functions: tuple[str, ...] = ()) -> NoReturn:
     result = {"outcome": outcome, "detail": detail, "functions": functions}
     os.write(1, json.dumps(result).encode() + b"\n")
     # Exit without closing the app, which a hung app would not get through
@@ -304,8 +304,18 @@ async def tab_open_quote(harness: Harness) -> bool:
     prompt.focus()
     await harness.pilot.pause(0.3)
     assert prompt.prompt_text_area.has_focus, "the prompt is not focused"
-    assert prompt.prompt_text_area.cursor_at_end_of_text, "not at the end"
+    text_area = prompt.prompt_text_area
+    assert text_area.cursor_at_end_of_text, "not at the end"
+    completed: list[bool] = []
+    tab_complete = text_area.action_tab_complete
+
+    async def record_tab_complete() -> None:
+        completed.append(True)
+        await tab_complete()
+
+    text_area.action_tab_complete = record_tab_complete
     await harness.pilot.press("tab")
+    assert await harness.wait_for(lambda: completed, timeout=3), "no completion"
     assert prompt.text == "echo 'a", "the text changed"
     return True
 
@@ -319,6 +329,7 @@ async def no_options(harness: Harness) -> bool:
     ), "no request"
     await harness.pilot.pause(0.5)
     await harness.pilot.press("enter")
+    assert await harness.wait_for(future.done, timeout=3), "still pending"
     return True
 
 
@@ -369,7 +380,9 @@ async def agent_exit(harness: Harness) -> bool:
 @case
 async def long_line(harness: Harness) -> bool:
     def confirm(agent, process) -> None:
-        assert isinstance(agent._agent_task.exception(), ValueError), "no long line"
+        error = agent._agent_task.exception()
+        assert isinstance(error, ValueError), "the reader did not fail"
+        assert "exceed the limit" in str(error), "another error"
 
     return await _check_turn_ends(
         harness,
@@ -399,6 +412,8 @@ async def duplicate_response(harness: Harness) -> bool:
             return True
         error = conversation.agent._agent_task.exception()
         assert isinstance(error, asyncio.InvalidStateError), "another error"
+        functions = [frame.name for frame in traceback.extract_tb(error.__traceback__)]
+        assert "_process_method_response" in functions, "failed elsewhere"
         assert await harness.second_session_responds(), "other sessions are stuck"
         finish("fault", "output after the response was lost")
 
@@ -416,10 +431,11 @@ async def double_enter(harness: Harness) -> bool:
     for _ in range(4):
         await harness.pilot.press("enter")
         await harness.pilot.pause(0.6)
-    answered = [
-        future.done() and not future.cancelled() and future.result().id == "allow"
-        for future in futures
-    ]
+    answered = [future.done() for future in futures]
+    for future in futures:
+        if future.done():
+            assert not future.cancelled(), "a request was cancelled"
+            assert future.result().id == "allow", "the wrong answer"
     assert answered[0], "the first request was not answered"
     if all(answered):
         return True
@@ -449,6 +465,8 @@ async def shell_start(harness: Harness) -> bool:
             assert errors, "the error was not shown"
             return True
         assert any("Unable to start shell" in error for error in errors), "no error"
+        Shell.start = lambda self: self._ready_event.set()
+        assert await harness.second_session_responds(), "other sessions are stuck"
         finish("fault", "the conversation is stuck")
 
 
@@ -539,6 +557,11 @@ async def prune_moves_reader(harness: Harness) -> bool:
     for _ in range(3):
         await harness.fill(380)
     if block.is_attached and block.region.y == top:
+        # Blocks must still be pruned for a reader at the end
+        window.anchor()
+        for _ in range(3):
+            await harness.fill(380)
+        assert not first.is_attached, "nothing was pruned"
         return True
     assert not first.is_attached, "nothing was pruned"
     finish("fault", f"a block moved from {top} to {block.region.y}")
@@ -619,10 +642,14 @@ async def scan_at_launch(harness: Harness) -> bool:
     async with harness.start():
         await asyncio.sleep(3)
         if not scanned:
-            from toad.messages import InvokeFileSearch
+            from toad.widgets.prompt import InvokeFileSearch
 
-            harness.conversation.prompt.post_message(InvokeFileSearch())
+            prompt = harness.conversation.prompt
+            prompt.post_message(InvokeFileSearch())
+            if not await harness.wait_for(lambda: scanned, timeout=2):
+                prompt.path_search.refresh_paths()
             assert await harness.wait_for(lambda: scanned), "no scan for path search"
+            assert scanned[0] == prompt.path_search.root, "scanned another directory"
             return True
         finish("fault", "scanned the project with no path search open")
 
@@ -636,6 +663,7 @@ async def scan_ignores_cancel(harness: Harness) -> bool:
     entered = threading.Event()
     release = threading.Event()
     scanned: list[Path] = []
+    finished: list[Path] = []
     for name in "abc":
         (harness.project / name / name).mkdir(parents=True)
     scan_directory = directory.ScanJob._scan_directory
@@ -644,7 +672,9 @@ async def scan_ignores_cancel(harness: Harness) -> bool:
         scanned.append(root)
         entered.set()
         release.wait(20)
-        return scan_directory(self, root, path_filter)
+        result = scan_directory(self, root, path_filter)
+        finished.append(root)
+        return result
 
     directory.ScanJob._scan_directory = slow_scan
     task = asyncio.create_task(directory.scan(harness.project))
@@ -655,7 +685,9 @@ async def scan_ignores_cancel(harness: Harness) -> bool:
     count = len(scanned)
     release.set()
     await asyncio.wait([task], timeout=5)
-    await asyncio.sleep(0.5)
+    assert await harness.wait_for(lambda: len(finished) == len(scanned)), "no end"
+    # The next job would start as soon as the event loop runs
+    await asyncio.sleep(2)
     if stopped and task.cancelled() and len(scanned) == count:
         return True
     if task.done() and not task.cancelled():
@@ -698,12 +730,13 @@ def main() -> None:
         finish("invalid", str(error))
     except BaseException as error:
         # Workers wrap the original error
-        error = getattr(error, "error", error)
-        functions = [
+        if isinstance(original := getattr(error, "error", None), BaseException):
+            error = original
+        functions = tuple(
             frame.name
             for frame in traceback.extract_tb(error.__traceback__)
             if "/toad/" in frame.filename
-        ]
+        )
         finish("crash", type(error).__name__, functions)
     finish("ok" if passed else "invalid")
 

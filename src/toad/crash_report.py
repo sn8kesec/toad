@@ -55,7 +55,8 @@ def _get_location(code: CodeType, line_no: int | None, roots: list[Path]) -> str
         path = path.resolve()
         for root in roots:
             if path.is_relative_to(root):
-                return f"{path.relative_to(root)}:{line_no} {code.co_qualname}"
+                # Generated code may have any name, but this file exists
+                return f"{path.relative_to(root)}:{line_no}"
     return "(other code)"
 
 
@@ -63,7 +64,7 @@ def render(error: BaseException) -> str:
     """Render a report.
 
     Messages, source lines, and locals may contain text from an agent or the user,
-    so only exception types and locations in known code are included.
+    so only exception types, and files and lines of known code, are included.
 
     Args:
         error: The unhandled error.
