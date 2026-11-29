@@ -665,6 +665,57 @@ def test_enter_runs_what_is_typed_in_shell_mode(project):
     drive(make_app(project, mode=None), steps)
 
 
+def test_tab_completes_a_command_from_history(project):
+    async def steps(pilot) -> None:
+        prompt = pilot.app.screen.conversation.prompt
+        await wait_for(pilot, lambda: prompt.has_focus_within)
+        await type_text(pilot, "!py")
+        assert prompt.prompt_text_area.suggestion == "thon"
+        await pilot.press("tab")
+        await pilot.pause()
+        assert prompt.text == "python"
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_tab_completes_paths_despite_a_history_suggestion(project):
+    """After the first word, tab is path completion."""
+    (project / "notes.txt").write_text("")
+
+    async def steps(pilot) -> None:
+        prompt = pilot.app.screen.conversation.prompt
+        text_area = prompt.prompt_text_area
+        await wait_for(pilot, lambda: prompt.has_focus_within)
+        await type_text(pilot, "!cat no")
+        text_area.suggestion = "thing from history"
+        await pilot.press("tab")
+        await wait_for(pilot, lambda: prompt.text.strip() == "cat notes.txt")
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_right_accepts_a_path_with_a_space_as_one_argument(project):
+    (project / "report final").write_text("")
+    (project / "report draft").write_text("")
+
+    async def steps(pilot) -> None:
+        prompt = pilot.app.screen.conversation.prompt
+        text_area = prompt.prompt_text_area
+        await wait_for(pilot, lambda: prompt.has_focus_within)
+        await type_text(pilot, "!cat rep")
+        await pilot.press("tab")
+        await wait_for(pilot, lambda: bool(text_area.suggestion) or "report" in prompt.text)
+        if not text_area.suggestion:
+            await pilot.press("tab")
+            await wait_for(pilot, lambda: bool(text_area.suggestion))
+        await pilot.press("right")
+        await pilot.pause()
+        assert prompt.text in ("cat report\\ final", "cat report\\ draft")
+        assert text_area.suggestions is None
+
+    drive(make_app(project, mode=None), steps)
+
+
 def test_footer_fits_at_80_columns(project):
     async def steps(pilot) -> None:
         screen = pilot.app.screen

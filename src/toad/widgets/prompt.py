@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-import shlex
 from typing import TYPE_CHECKING, Callable, Literal, Self
 
 from textual import on
@@ -271,8 +270,21 @@ See on-screen instructions for details.
             return
         # Enter runs what is typed. A suggestion is accepted with right or tab.
         self.suggestion = ""
+        self.suggestions = None
         self.post_message(UserInputSubmitted(self.text, self.shell_mode))
         self.clear()
+
+    def action_cursor_right(self, select: bool = False) -> None:
+        if self._has_cursor and self.suggestion:
+            suggestion = self.suggestion
+            if self.suggestions is not None:
+                # A path suggestion is one argument, whatever it contains
+                suggestion = suggestion.replace(" ", "\\ ")
+            self.suggestion = ""
+            self.suggestions = None
+            self.insert(suggestion)
+            return
+        super().action_cursor_right(select)
 
     def action_cursor_up(self, select: bool = False):
         if self.selection.is_empty and not select:
@@ -323,8 +335,9 @@ See on-screen instructions for details.
         if not self.cursor_at_end_of_text:
             return
 
-        if self.suggestion and self.suggestions is None:
-            # A suggestion from history, not one of the cycling path suggestions
+        if self.suggestion and self.suggestions is None and " " not in self.text:
+            # Completing the command itself, from history. After the first
+            # word, tab completes paths, and right accepts a history suggestion.
             self.insert(self.suggestion)
             self.suggestion = ""
             return
