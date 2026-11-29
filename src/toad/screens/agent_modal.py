@@ -1,5 +1,4 @@
 import os
-from pathlib import Path
 import shlex
 import shutil
 from typing import cast
@@ -22,21 +21,17 @@ from toad.app import ToadApp
 
 
 def _is_acp_installed(agent: Agent) -> bool:
-    """Return True when the agent's configured run_command executable is on PATH."""
-    run_commands = agent["run_command"]
-    run_cmd = run_commands.get(cast(OS, toad.os)) or run_commands.get("*")
+    """Return True when the agent's configured run_command executable resolves via shutil.which."""
+    run_cmd = toad.get_os_matrix(agent["run_command"])
     if not run_cmd:
         return False
     try:
-        argv = shlex.split(run_cmd, posix=(toad.os != "windows"))
+        argv = shlex.split(run_cmd)
     except ValueError:
         return False
     if not argv:
         return False
-    exe = os.path.expanduser(argv[0])
-    if Path(exe).name in {"npx", "uvx"}:
-        return False
-    return shutil.which(exe) is not None
+    return shutil.which(os.path.expanduser(argv[0])) is not None
 
 
 class DescriptionContainer(containers.VerticalScroll):
@@ -183,10 +178,9 @@ class AgentModal(ModalScreen):
                 bootstrap_uv=bootstrap_uv,
             )
         )
-        if return_code == 0 and action in {"install", "install_acp", "install-acp"}:
+        if return_code == 0 and action in {"install", "install_acp", "install_adapter"}:
             if _is_acp_installed(agent):
-                for warning in self.query("#acp-warning"):
-                    warning.remove()
+                self.query("#acp-warning").remove()
             # Add to launcher if we installed something
             if not self.launcher_checkbox.value:
                 self.notify(

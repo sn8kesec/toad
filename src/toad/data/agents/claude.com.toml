@@ -33,7 +33,7 @@ Your codebase, evolving at thought speed.
 
 
 [actions."*".install]
-command = "curl -fsSL https://claude.ai/install.sh | bash &&  npm install -g @zed-industries/claude-code-acp"
+command = "curl -fsSL https://claude.ai/install.sh | bash && npm install -g @agentclientprotocol/claude-agent-acp"
 description = "Install Claude Code + ACP adapter"
 
 [actions."*".install_acp]
