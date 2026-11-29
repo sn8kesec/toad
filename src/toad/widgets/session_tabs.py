@@ -138,12 +138,10 @@ class SessionsTabs(Widget):
     def render_session_label(self, session: SessionDetails) -> Content:
         match session.state:
             case "asking":
-                return Content.assemble(
-                    ("❯ ", "not dim $text-secondary"), session.title
-                )
+                return Content.assemble(("❯ ", "$text-secondary"), session.title)
             case "busy":
-                return Content(f"⌛ {session.title}")
-        return Content(session.title)
+                return Content(f"● {session.title}")
+        return Content(f"○ {session.title}")
 
     def compose(self) -> ComposeResult:
         with containers.HorizontalGroup(id="title-container"):

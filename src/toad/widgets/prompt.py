@@ -115,6 +115,7 @@ See on-screen instructions for details.
             "Line",
             key_display="⇧+⏎",
             tooltip="Insert a new line character",
+            show=False,
         ),
         Binding(
             "ctrl+j,shift+enter",
@@ -527,7 +528,7 @@ class Prompt(containers.VerticalGroup):
             for mode in mode_list:
                 columns.add_row(
                     (
-                        Content.styled("✔", "$text-success")
+                        Content.styled("✓", "$text-success")
                         if self.current_mode and mode.id == self.current_mode.id
                         else ""
                     ),
@@ -593,7 +594,7 @@ class Prompt(containers.VerticalGroup):
             self.prompt_label.update(self.PROMPT_SHELL, layout=False)
             self.add_class("-shell-mode")
             self.prompt_text_area.placeholder = Content.from_markup(
-                "Enter shell command\t[r]▌esc▐[/r] prompt mode"
+                "Enter shell command\t[b]esc[/b] prompt mode"
             ).expand_tabs(8)
             self.prompt_text_area.highlight_language = "shell"
         else:
@@ -606,11 +607,11 @@ class Prompt(containers.VerticalGroup):
             prompt_message = self.app.settings.get("ui.prompt_message", str)
             self.prompt_text_area.placeholder = Content.assemble(
                 f"{prompt_message}\t".expandtabs(8),
-                ("▌!▐", "r"),
-                " shell ",
-                ("▌/▐", "r"),
-                " commands ",
-                ("▌@▐", "r"),
+                ("!", "bold"),
+                " shell  ",
+                ("/", "bold"),
+                " commands  ",
+                ("@", "bold"),
                 " files",
             )
             self.prompt_text_area.highlight_language = "markdown"

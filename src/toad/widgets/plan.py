@@ -139,11 +139,11 @@ class Plan(containers.Grid):
 
     def render_status(self, status: str) -> Content:
         if status == "completed":
-            return Content(" ✔ ")
+            return Content(" ✓ ")
         elif status == "pending":
-            return Content(" • ")
+            return Content(" ○ ")
         elif status == "in_progress":
-            return Content("👉 ")
+            return Content(" ● ")
         return Content()
 
 
