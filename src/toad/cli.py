@@ -249,8 +249,6 @@ def acp(
 
     print("")
     print("[bold magenta]Thanks for trying out Toad!")
-    print("Please head to Discussions to share your experiences (good or bad).")
-    print("https://github.com/batrachianai/toad/discussions")
 
 
 @main.command("settings")

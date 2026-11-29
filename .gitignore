@@ -17,7 +17,6 @@ __pycache__
 *.github
 *.log
 
-uv.lock
 agent.jsonl
 replay.jsonl
 sandbox/

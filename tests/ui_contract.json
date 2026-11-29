@@ -72,6 +72,6 @@
   "launcher": ["object", null],
   "launcher.agents": ["text", ""],
   "statistics": ["object", null],
-  "statistics.allow_collect": ["boolean", true]
+  "statistics.allow_collect": ["boolean", false]
  }
 }

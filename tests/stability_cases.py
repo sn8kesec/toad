@@ -715,7 +715,7 @@ def stub_side_effects() -> None:
         async def wait(self) -> None:
             pass
 
-    for method in ("run_version_check", "set_process_title", "system_notify"):
+    for method in ("set_process_title", "system_notify"):
         setattr(ToadApp, method, lambda *args, **kwargs: None)
     setattr(ToadApp, "copy_to_clipboard", lambda *args, **kwargs: None)
     setattr(ToadApp, "capture_event", lambda *args, **kwargs: Captured())
