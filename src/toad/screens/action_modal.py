@@ -5,18 +5,18 @@ from textual import on, work
 from textual import containers
 from textual import getters
 from textual.content import Content
-from textual.screen import ModalScreen
 from textual import widgets
 from textual.widget import Widget
 
 from toad.app import ToadApp
+from toad.screens.base import ToadModal
 from toad.widgets.command_pane import CommandPane
 
 
 UV_INSTALL = "curl -LsSf https://astral.sh/uv/install.sh | sh"
 
 
-class ActionModal(ModalScreen):
+class ActionModal(ToadModal):
     """Executes an action command."""
 
     command_pane = getters.query_one(CommandPane)

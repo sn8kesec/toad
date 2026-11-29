@@ -95,33 +95,7 @@ Conversation {
 
     
     &.-column {
-        max-width: 100;             
-        background: black 7%;
-
-        # The column is darker than the background. On light themes that is too dark
-        # for $ui-muted text, and the same as $ui-raised.
-        &:light {
-            AgentThought, ToolCall.-completed ToolCallHeader,
-            #info-container CondensedPath, #info-container StatusLine,
-            #title-container SessionLabel {
-                color: auto 62%;
-            }
-            #title-container SessionLabel.-current {
-                color: $foreground;
-            }
-            .-working-directory-out-of-bounds #info-container CondensedPath {
-                color: $text-error;
-            }
-            AgentThought {
-                border-title-color: auto 62%;
-                &:focus {
-                    border-title-color: $ui-focus;
-                }
-            }
-            UserInput, ShellResult, AgentResponse MarkdownFence {
-                background: $background;
-            }
-        }
+        max-width: 100;
     }
     
     Contents {        
@@ -534,19 +508,6 @@ Prompt {
     # Approval requests
     &.-mode-ask #prompt-container {
         margin: 0 0 1 0;
-        border: tall transparent;
-        &:dark {
-            background: black 10%;
-        }
-        &:light {
-            background: white 40%;
-        }
-        &:focus-within {
-            border: tall $secondary;
-        }
-    }
-    &.-mode-ask.-shell-mode #prompt-container:focus-within {
-        border: tall $primary;
     }
 
     &.-working-directory-out-of-bounds #info-container CondensedPath {        

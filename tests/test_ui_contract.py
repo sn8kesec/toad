@@ -940,49 +940,44 @@ def test_screens_mount(project, theme):
     drive(make_app(project), steps)
 
 
-def test_approval_screens_do_not_use_shared_control_styles():
-    for screen in (PermissionsScreen, CommandEditModal, ActionModal):
-        assert not {"ToadScreen", "ToadModal"} & screen._css_type_names
+def test_screens_use_shared_control_styles():
     for screen in (
         MainScreen,
         StoreScreen,
         SettingsScreen,
         SessionsScreen,
+        PermissionsScreen,
         AgentModal,
         SessionResumeModal,
+        CommandEditModal,
+        ActionModal,
     ):
         assert {"ToadScreen", "ToadModal"} & screen._css_type_names
 
 
-def test_inline_approval_keeps_its_own_style(project):
+@pytest.mark.parametrize("compact", [False, True])
+def test_inline_approval_stands_out(project, compact):
     async def steps(pilot) -> None:
         conversation = pilot.app.screen.conversation
         container = conversation.prompt.query_one("#prompt-container")
-        await pilot.pause()
-        assert container.styles.border_top[0] == "round"
         request(conversation, TEXT_CONTENT, "execute")
         question = conversation.prompt.query_one(Question)
         await wait_for(pilot, lambda: question.display and question.has_focus)
         await pilot.pause()
-        assert container.styles.border_top[0] == "tall"
-        assert container.styles.background == Color(0, 0, 0, 0.1)
-        # The approval background is translucent, so what is behind it matters
-        assert conversation.has_class("-column")
-        assert conversation.styles.background == Color(0, 0, 0, 0.07)
+        variables = pilot.app.get_css_variables()
+        edge, color = container.styles.border_top
+        assert edge == "round"
+        assert color in {
+            Color.parse(variables["ui-focus"]),
+            Color.parse(variables["ui-focus-alt"]),
+        }
+        assert container.styles.margin.bottom == 1 or compact
+        # Nothing about the request is dimmed while it waits
+        for widget in (question, *question.query("#contents *"), *question.query("Option")):
+            assert widget.opacity == 1
+            assert "dim" not in str(widget.visual_style)
 
-    drive(make_app(project, mode=None), steps)
-
-
-def test_help_on_approval_screen_keeps_its_own_style(project):
-    async def steps(pilot) -> None:
-        pilot.app.push_screen(PermissionsScreen(PERMISSION_OPTIONS, [PERMISSION_DIFF]))
-        await wait_for_diff(pilot)
-        await pilot.press("f1")
-        await wait_for(pilot, lambda: pilot.app.screen.query("HelpPanel"))
-        panel = pilot.app.screen.query("HelpPanel").first()
-        assert panel.styles.border_left == ("solid", Color(255, 255, 255, 0.07))
-
-    drive(make_app(project), steps)
+    drive(make_app(project, mode=None, ui={"compact-input": compact}), steps)
 
 
 def test_mode_switcher_has_no_border(project):

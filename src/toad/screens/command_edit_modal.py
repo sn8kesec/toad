@@ -1,12 +1,13 @@
 from textual import on, work
 from textual.app import ComposeResult
-from textual.screen import ModalScreen
 from textual import widgets
 from textual import containers
 from textual import getters
 
+from toad.screens.base import ToadModal
 
-class CommandEditModal(ModalScreen[str | None]):
+
+class CommandEditModal(ToadModal[str | None]):
     BINDINGS = [
         ("ctrl+c", "copy", "Copy to clipboard"),
         ("escape", "dismiss", "Dismiss"),
@@ -40,7 +41,7 @@ class CommandEditModal(ModalScreen[str | None]):
                 self.command,
                 language="bash",
                 highlight_cursor_line=False,
-                soft_wrap=False,
+                soft_wrap=True,
             )
             with containers.HorizontalGroup(id="button-container"):
                 yield widgets.Button("OK", variant="primary", id="ok")

@@ -73,9 +73,9 @@ App.-hide-info-bar #info-container {
 App.-compact-input {    
     Prompt {           
         &.-mode-ask #prompt-container {
-            border: tall transparent !important;
+            border: round $ui-line !important;
             &:focus-within {
-                border: tall $primary !important;
+                border: round $ui-focus !important;
             }   
         }
         #prompt-container {
@@ -259,8 +259,7 @@ SessionsTabs {
     }
 }
 
-# Controls on every screen except those that ask for approval (PermissionsScreen,
-# CommandEditModal, and ActionModal), which do not use these base classes.
+# Controls on every screen
 ToadScreen, ToadModal {
 
     HelpPanel {
