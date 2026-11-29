@@ -1,3 +1,6 @@
+import os
+import shlex
+import shutil
 from typing import cast
 
 from textual import on
@@ -15,6 +18,20 @@ import toad
 from textual.binding import Binding
 from toad.agent_schema import Action, Agent, OS, Command
 from toad.app import ToadApp
+
+
+def _is_acp_installed(agent: Agent) -> bool:
+    """Return True when the agent's configured run_command executable resolves via shutil.which."""
+    run_cmd = toad.get_os_matrix(agent["run_command"])
+    if not run_cmd:
+        return False
+    try:
+        argv = shlex.split(run_cmd)
+    except ValueError:
+        return False
+    if not argv:
+        return False
+    return shutil.which(os.path.expanduser(argv[0])) is not None
 
 
 class DescriptionContainer(containers.VerticalScroll):
@@ -67,11 +84,12 @@ class AgentModal(ModalScreen):
             with DescriptionContainer(id="description-container"):
                 yield widgets.Markdown(agent["help"], id="description")
             with containers.VerticalGroup():
-                if "install_acp" in commands:
+                if "install_acp" in commands and not _is_acp_installed(agent):
                     yield widgets.Static(
                         Content(
                             f"{agent['name']} requires an ACP adapter to work with Toad. Install from the actions list."
                         ),
+                        id="acp-warning",
                         classes="acp-warning",
                     )
                 with containers.HorizontalGroup():
@@ -160,7 +178,9 @@ class AgentModal(ModalScreen):
                 bootstrap_uv=bootstrap_uv,
             )
         )
-        if return_code == 0 and action in {"install", "install-acp"}:
+        if return_code == 0 and action in {"install", "install_acp", "install_adapter"}:
+            if _is_acp_installed(agent):
+                self.query("#acp-warning").remove()
             # Add to launcher if we installed something
             if not self.launcher_checkbox.value:
                 self.notify(
