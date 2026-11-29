@@ -13,6 +13,9 @@ from toad.path_filter import PathFilter
 
 class ProjectDirectoryTree(DirectoryTree):
     BINDING_GROUP_TITLE = "Tree view"
+    ICON_NODE = "▸ "
+    ICON_NODE_EXPANDED = "▾ "
+    ICON_FILE = "  "
     HELP = """\
 ## Project files
 

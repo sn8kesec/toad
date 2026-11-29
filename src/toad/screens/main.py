@@ -78,12 +78,14 @@ class MainScreen(ToadScreen, can_focus=False):
             "ctrl+left_square_bracket",
             "session_previous",
             "Previous session",
+            show=False,
             group=SESSION_NAVIGATION_GROUP,
         ),
         Binding(
             "ctrl+right_square_bracket",
             "session_next",
             "Next session",
+            show=False,
             group=SESSION_NAVIGATION_GROUP,
         ),
     ]
@@ -244,7 +246,8 @@ class MainScreen(ToadScreen, can_focus=False):
         for tree in self.query("#project_directory_tree").results(DirectoryTree):
             tree.data_bind(path=MainScreen.project_path)
         for tree in self.query(DirectoryTree):
-            tree.guide_depth = 3
+            tree.show_guides = False
+            tree.guide_depth = 2
 
     @on(OptionList.OptionHighlighted)
     def on_option_list_option_highlighted(

@@ -30,6 +30,7 @@ class AgentThought(Markdown, can_focus=True):
     ]
 
     ALLOW_MAXIMIZE = True
+    BORDER_TITLE = "Thought"
     _stream: var[MarkdownStream | None] = var(None)
 
     def watch_loading(self, loading: bool) -> None:

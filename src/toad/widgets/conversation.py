@@ -272,12 +272,14 @@ class Conversation(containers.Vertical):
             "cursor_up",
             "Block cursor up",
             priority=True,
+            show=False,
             group=CURSOR_BINDING_GROUP,
         ),
         Binding(
             "alt+down",
             "cursor_down",
             "Block cursor down",
+            show=False,
             group=CURSOR_BINDING_GROUP,
         ),
         Binding(
@@ -312,12 +314,14 @@ class Conversation(containers.Vertical):
             "Focus",
             tooltip="Focus the active terminal",
             priority=True,
+            show=False,
         ),
         Binding(
             "ctrl+o",
             "mode_switcher",
             "Modes",
             tooltip="Open the mode switcher",
+            show=False,
         ),
         Binding(
             "ctrl+c",

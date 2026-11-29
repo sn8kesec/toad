@@ -34,6 +34,10 @@ App.-hide-footer {
     }
 }
 
+App.-hide-info-bar Prompt #prompt-container {
+    margin: 0 0 1 0;
+}
+
 App.-hide-footer.-compact-input {
     #prompt-container {
         margin: 0 0;
@@ -151,7 +155,7 @@ Footer {
 
     FooterKey.-disabled {
         .footer-key--key {
-            text-opacity: 0.6;       
+            color: $ui-muted;
         }
     }
 }
@@ -238,18 +242,18 @@ SessionsTabs {
         width: 1fr;
         height: 1;
         & > .underline--bar {
-            color: $block-cursor-background;
-            background: $foreground 10%;
+            color: $ui-focus;
+            background: $ui-line;
         }        
     }
     #title-container {
         width: auto;
         Label {
-            text-style: dim;
+            color: $ui-muted;
             pointer: pointer;
-            padding: 0 1;            
+            padding: 0 1;
             &.-current {
-                text-style: not dim;                
+                color: $foreground;
             }
         }
     }

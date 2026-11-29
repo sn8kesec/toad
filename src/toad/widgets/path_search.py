@@ -181,13 +181,13 @@ class PathSearch(containers.VerticalGroup):
         with widgets.ContentSwitcher(initial="path-search-fuzzy"):
             with containers.VerticalGroup(id="path-search-fuzzy"):
                 yield FuzzyInput(
-                    compact=True, placeholder="fuzzy search \t[r]▌tab▐[/r] tree view"
+                    compact=True, placeholder="fuzzy search \t[b]tab[/b] tree view"
                 )
                 yield FuzzyPathOptionList()
             with containers.VerticalGroup(id="path-search-tree"):
                 yield widgets.Static(
                     Content.from_markup(
-                        "tree view \t[r]▌tab▐[/] fuzzy search"
+                        "tree view \t[b]tab[/b] fuzzy search"
                     ).expand_tabs(),
                     classes="message",
                 )

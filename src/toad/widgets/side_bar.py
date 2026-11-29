@@ -58,6 +58,8 @@ class SideBar(containers.Vertical):
                 panel.widget,
                 title=panel.title,
                 collapsed=panel.collapsed,
+                collapsed_symbol="▸",
+                expanded_symbol="▾",
                 classes="-flex" if panel.flex else "-fixed",
                 id=panel.id,
             )

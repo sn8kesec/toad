@@ -10,6 +10,10 @@ from textual import getters
 from textual.content import Content
 from textual.reactive import reactive, var
 from textual.css.query import NoMatches
+from textual.css.styles import RulesMap
+from textual.strip import Strip
+from textual.style import Style
+from textual.visual import RenderOptions, Visual
 from textual import containers
 from textual.widgets import Static, Markdown
 
@@ -45,12 +49,49 @@ class ToolCallDiff(Static):
     """
 
 
+class StatusRow(Visual):
+    """A title with a status at the right edge, which is never cut off."""
+
+    def __init__(self, title: Content, status: Content) -> None:
+        self.title = title
+        self.status = status
+
+    @property
+    def plain(self) -> str:
+        return f"{self.title.plain} {self.status.plain}".rstrip()
+
+    def _title_width(self, width: int) -> int:
+        if not self.status:
+            return width
+        return max(1, width - self.status.cell_length - 1)
+
+    def render_strips(
+        self, width: int, height: int | None, style: Style, options: RenderOptions
+    ) -> list[Strip]:
+        title_width = self._title_width(width)
+        strips = self.title.render_strips(title_width, height, style, options)
+        if not self.status:
+            return strips
+        rich_style = style.rich_style
+        status = self.status.render_strips(
+            self.status.cell_length, 1, style, options
+        )
+        first, *rest = strips
+        first = Strip.join([first.adjust_cell_length(title_width + 1, rich_style), *status])
+        return [line.adjust_cell_length(width, rich_style) for line in (first, *rest)]
+
+    def get_optimal_width(self, rules: RulesMap, container_width: int) -> int:
+        return container_width
+
+    def get_height(self, rules: RulesMap, width: int) -> int:
+        return self.title.get_height(rules, self._title_width(width))
+
+
 class ToolCallHeader(Static):
     ALLOW_SELECT = False
     DEFAULT_CSS = """
     ToolCallHeader {
-        width: auto;
-        max-width: 1fr;        
+        width: 1fr;
         &:hover {
             background: $panel;
         }
@@ -118,16 +159,19 @@ class ToolCall(containers.VerticalGroup):
         content: list[protocol.ToolCallContent] = tool_call.get("content", None) or []
 
         self.set_class(tool_call.get("status") == "failed", "-failed")
+        self.set_class(tool_call.get("status") == "completed", "-completed")
 
         self.has_content = False
         content_update = list(self._compose_content(content))
+
+        # Expand first, so the header is composed with the right icon
+        self.check_expand()
 
         yield ToolCallHeader(self.tool_call_header_content, markup=False).with_tooltip(
             "Expand to see full title"
         )
         with containers.VerticalGroup(id="tool-content"):
             yield from content_update
-        self.check_expand()
 
     def on_mount(self) -> None:
         self.check_expand()
@@ -154,36 +198,31 @@ class ToolCall(containers.VerticalGroup):
                 self.expanded = status in ("completed", "failed")
 
     @property
-    def tool_call_header_content(self) -> Content:
+    def tool_call_header_content(self) -> StatusRow:
         tool_call = self.tool_call
         assert tool_call is not None
         _kind = tool_call.get("kind", "tool")
         title = tool_call.get("title", "title")
         status = tool_call.get("status", "pending")
 
-        expand_icon: Content = Content()
-        if self.has_content:
-            expand_icon = Content.from_markup(
-                "[$text-secondary]▼ " if self.expanded else "[$text-secondary]▶ "
-            )
-        else:
-            expand_icon = Content.from_markup(
-                "[$text-secondary 30%]▼ "
-                if self.expanded
-                else "[$text-secondary 30%]▶ "
-            )
+        expand_icon = Content.styled(
+            "▾ " if self.expanded else "▸ ",
+            "" if self.has_content else "$foreground 30%",
+        )
 
-        header = Content.assemble(expand_icon, "🔧 ", title)
+        match status:
+            case "pending":
+                status_content = Content("○")
+            case "in_progress":
+                status_content = Content("●")
+            case "failed":
+                status_content = pill("failed", "$error-muted", "$error")
+            case "completed":
+                status_content = Content.styled("✓", "$text-success")
+            case _:
+                status_content = Content()
 
-        if status == "pending":
-            header += Content.assemble(" ⌛")
-        elif status == "in_progress":
-            pass
-        elif status == "failed":
-            header += Content.assemble(" ", pill("failed", "$error-muted", "$error"))
-        elif status == "completed":
-            header += Content.from_markup(" [$success]✔")
-        return header
+        return StatusRow(Content.assemble(expand_icon, title), status_content)
 
     def watch_expanded(self) -> None:
         try:

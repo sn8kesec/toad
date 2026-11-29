@@ -1,0 +1,626 @@
+"""Layout of the conversation, sidebar, prompt, and tabs."""
+
+from __future__ import annotations
+
+from functools import partial
+
+import pytest
+from textual.color import Color
+from textual.content import Content
+from textual.geometry import Spacing
+from textual.widgets import Collapsible, Footer, Static
+
+from toad.session_tracker import SessionDetails
+from toad.ui_tokens import TEXT_CONTRAST, contrast_ratio
+from toad.widgets.agent_response import AgentResponse
+from toad.widgets.agent_thought import AgentThought
+from toad.widgets.plan import Plan
+from toad.widgets.project_directory_tree import ProjectDirectoryTree
+from toad.widgets.question import Ask, Question
+from toad.widgets.session_tabs import SessionsTabs
+from toad.widgets.side_bar import SideBar
+from toad.widgets.throbber import Throbber
+from toad.widgets.tool_call import ToolCall, ToolCallHeader
+from toad.widgets.user_input import UserInput
+
+from test_ui_contract import SIZES, THEMES, TEXT_CONTENT, drive, request, screen_text
+from test_ui_contract import project  # noqa: F401
+from ui_support import PERMISSION_OPTIONS, make_app, wait_for
+
+EMOJI = "🔧⌛👉📁📂📄🐸▌▐"
+
+
+def tool_call(status: str, title: str = "Read src/main.py", content=(), call_id="call-1"):
+    return ToolCall(
+        {
+            "sessionUpdate": "tool_call",
+            "toolCallId": call_id,
+            "title": title,
+            "kind": "read",
+            "status": status,
+            "content": list(content),
+        },
+        id=call_id,
+    )
+
+
+def lines(widget) -> list[str]:
+    """Text on screen in the region of a widget."""
+    region = widget.region
+    rows = widget.app.screen._compositor.render_strips()[region.y : region.bottom]
+    return [
+        "".join(segment.text for segment in row.crop(region.x, region.right))
+        for row in rows
+    ]
+
+
+def flat_contrast(widget) -> float:
+    _, _, background, color = widget.colors
+    return contrast_ratio(background, background + color)
+
+
+# --- Sidebar --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("hide, width", [(False, 100), (False, 99), (True, 100), (True, 99)])
+def test_sidebar_docks_from_100_columns(project, hide, width):
+    async def steps(pilot) -> None:
+        screen = pilot.app.screen
+        side_bar = screen.query_one(SideBar)
+        conversation = screen.conversation
+        await wait_for(pilot, lambda: conversation.prompt.has_focus_within)
+        await pilot.pause()
+        if width >= 100 and not hide:
+            assert side_bar.region.x == 0
+            assert conversation.region.x == side_bar.region.right
+        else:
+            assert side_bar.region.right <= 0
+            assert conversation.region.x == 0
+            assert conversation.region.width == width
+
+    app = make_app(project, mode=None, ui={"column": False}, sidebar={"hide": hide})
+    drive(app, steps, (width, 30))
+
+
+@pytest.mark.parametrize("hide, width", [(False, 80), (False, 99), (True, 140)])
+def test_sidebar_overlay_covers_the_conversation(project, hide, width):
+    async def steps(pilot) -> None:
+        screen = pilot.app.screen
+        side_bar = screen.query_one(SideBar)
+        conversation = screen.conversation
+        prompt = conversation.prompt
+        await wait_for(pilot, lambda: prompt.has_focus_within)
+        await conversation.post(AgentResponse("z" * 2000))
+        await pilot.pause(0.2)
+        assert "zzz" in screen_text(pilot.app)
+        await pilot.press("ctrl+b")
+        await wait_for(pilot, lambda: side_bar.region.x == 0)
+        assert conversation.region.width == width
+        # The sidebar is on top, and nothing shows through
+        assert screen.get_widget_at(20, 20)[0] in side_bar.walk_children(with_self=True)
+        assert side_bar.styles.background.a == 1
+        assert side_bar.layer == "sidebar"
+        assert screen.layers.index("sidebar") > screen.layers.index("screen")
+        assert screen.layers.index("sidebar") > screen.layers.index("base")
+        text = "\n".join(lines(side_bar))
+        assert "Plan" in text and "Project" in text
+        assert "z" not in text
+        await pilot.press("escape")
+        await wait_for(pilot, lambda: side_bar.region.right <= 0)
+        assert prompt.prompt_text_area.has_focus
+
+    app = make_app(project, mode=None, ui={"column": False}, sidebar={"hide": hide})
+    drive(app, steps, (width, 30))
+
+
+@pytest.mark.parametrize("start, end", [(100, 99), (99, 100)])
+def test_resize_with_sidebar_focused(project, start, end):
+    async def steps(pilot) -> None:
+        screen = pilot.app.screen
+        side_bar = screen.query_one(SideBar)
+        conversation = screen.conversation
+        prompt = conversation.prompt
+        await wait_for(pilot, lambda: prompt.has_focus_within)
+        await pilot.press("ctrl+b")
+        await wait_for(pilot, lambda: side_bar.region.x == 0)
+        await pilot.resize_terminal(end, 30)
+        await pilot.pause(0.2)
+        assert side_bar.has_focus_within
+        assert side_bar.region.x == 0
+        await pilot.press("escape")
+        await wait_for(pilot, lambda: prompt.prompt_text_area.has_focus)
+        await pilot.pause()
+        if end == 100:
+            assert side_bar.region.x == 0
+            assert conversation.region.x == side_bar.region.right
+        else:
+            assert side_bar.region.right <= 0
+            assert conversation.region.width == 99
+
+    app = make_app(project, mode=None, ui={"column": False})
+    drive(app, steps, (start, 30))
+
+
+def test_sidebar_panels_are_collapsible(project):
+    async def steps(pilot) -> None:
+        side_bar = pilot.app.screen.query_one(SideBar)
+        panels = list(side_bar.query(Collapsible))
+        assert [panel.title for panel in panels] == ["Plan", "Project"]
+        await pilot.press("ctrl+b")
+        await pilot.pause()
+        assert "▾ Plan" in screen_text(pilot.app)
+        await pilot.press("enter")
+        await pilot.pause()
+        assert panels[0].collapsed
+        assert "▸ Plan" in screen_text(pilot.app)
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_plan_status_glyphs(project):
+    async def steps(pilot) -> None:
+        plan = pilot.app.screen.query_one("SideBar Plan", Plan)
+        plan.entries = [
+            Plan.Entry(Content("[b]First[/]"), "medium", "completed"),
+            Plan.Entry(Content("Second"), "medium", "in_progress"),
+            Plan.Entry(Content("Third"), "medium", "pending"),
+        ]
+        await pilot.pause(0.1)
+        assert [line.strip() for line in lines(plan)] == [
+            "✓ [b]First[/]",
+            "● Second",
+            "○ Third",
+        ]
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_file_tree_glyphs(project):
+    (project / "notes.md").write_text("x")
+
+    async def steps(pilot) -> None:
+        tree = pilot.app.screen.query_one("#project_directory_tree", ProjectDirectoryTree)
+        await wait_for(pilot, lambda: len(tree.root.children) == 2)
+        tree.root.children[0].expand()
+        await wait_for(pilot, lambda: tree.root.children[0].children)
+        await pilot.pause(0.2)
+        rows = [line.rstrip() for line in lines(tree)[:4]]
+        assert rows == [" ▾ project", "   ▾ src", "       main.py", "     notes.md"]
+
+    drive(make_app(project, mode=None), steps)
+
+
+# --- Conversation -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "status, mark",
+    [("completed", "✓"), ("pending", "○"), ("in_progress", "●"), ("failed", "failed")],
+)
+@pytest.mark.parametrize("title", ["Read src/main.py", "Read " + "very_long_" * 40])
+def test_tool_call_is_one_row_with_status_at_the_right(project, status, mark, title):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        await conversation.post(tool_call(status, title))
+        await pilot.pause(0.1)
+        header = pilot.app.screen.query_one(ToolCallHeader)
+        (row,) = lines(header)
+        assert row.startswith("▸ Read ")
+        assert row.rstrip().endswith(mark)
+        assert len(row) - len(row.rstrip()) <= 1
+        assert title in header.visual.plain
+
+    drive(make_app(project, mode=None), steps, (80, 24))
+
+
+def test_expanded_tool_call_shows_the_full_title(project):
+    title = "Run " + "word " * 60
+    output = {"type": "content", "content": {"type": "text", "text": "[b]boom"}}
+
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        call = await conversation.post(tool_call("failed", title, [output]))
+        header = call.query_one(ToolCallHeader)
+        call.expanded = True
+        await pilot.pause(0.1)
+        rows = lines(header)
+        assert rows[0].startswith("▾ Run ")
+        assert rows[0].rstrip().endswith("failed")
+        assert " ".join(rows).count("word") == 60
+        assert "[b]boom" in screen_text(pilot.app)
+        await pilot.click(header)
+        await pilot.pause(0.1)
+        assert not call.expanded
+        assert len(lines(header)) == 1
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_tool_call_expanded_by_setting_shows_it(project):
+    output = {"type": "content", "content": {"type": "text", "text": "boom"}}
+
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        failed = tool_call("failed", "Run tests", [output])
+        failed.tool_call["kind"] = "execute"
+        updated = tool_call("pending", "Run tests", call_id="call-2")
+        for call in (failed, updated):
+            await conversation.post(call)
+        await updated.update_tool_call(failed.tool_call)
+        await pilot.pause(0.1)
+        for call in (failed, updated):
+            assert call.expanded
+            assert lines(call.query_one(ToolCallHeader))[0].startswith("▾ ")
+
+    drive(make_app(project, mode=None, tools={"expand": "fail"}), steps)
+
+
+def test_tool_call_update_changes_status(project):
+    async def steps(pilot) -> None:
+        call = await pilot.app.screen.conversation.post(tool_call("pending"))
+        for status, mark in (("in_progress", "●"), ("completed", "✓")):
+            await call.update_tool_call({**call.tool_call, "status": status})
+            await pilot.pause(0.1)
+            assert lines(call.query_one(ToolCallHeader))[0].rstrip().endswith(mark)
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_thought_keeps_its_geometry_when_focused(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        thought = await conversation.post(AgentThought("[b]Checking[/]"))
+        response = await conversation.post(AgentResponse("Done"))
+        await pilot.pause(0.1)
+        assert [line.strip() for line in lines(thought)] == ["Thought", "[b]Checking[/]"]
+        assert response.region.y - thought.region.bottom == 1
+        before = thought.region, thought.content_region, thought.styles.border_left
+        thought.focus()
+        await pilot.pause(0.1)
+        assert (thought.region, thought.content_region) == before[:2]
+        # Focus is visible
+        assert thought.styles.border_left != before[2]
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_thought_scrolls_and_maximizes(project):
+    async def steps(pilot) -> None:
+        app = pilot.app
+        conversation = app.screen.conversation
+        thought = await conversation.post(AgentThought("\n\n".join("abcdefghijkl")))
+        await pilot.pause(0.2)
+        assert thought.region.height == 9
+        assert thought.max_scroll_y > 0
+        thought.focus()
+        await pilot.press("home")
+        await pilot.pause(0.2)
+        assert thought.scroll_offset.y == 0
+        app.screen.maximize(thought)
+        await pilot.pause(0.2)
+        assert thought.region.height > 20
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_thoughts_setting(project):
+    async def steps(pilot) -> None:
+        thought = await pilot.app.screen.conversation.post(AgentThought("Checking"))
+        assert thought.display
+        pilot.app.settings.set("agent.thoughts", False)
+        await pilot.pause(0.1)
+        assert not thought.display
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_user_message_is_raised_and_response_is_not(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        user = await conversation.post(UserInput("Hello"))
+        response = await conversation.post(AgentResponse("Hello"))
+        await pilot.pause(0.1)
+        raised = Color.parse(pilot.app.get_css_variables()["ui-raised"])
+        assert user.styles.background == raised
+        assert response.styles.background.a == 0
+        assert response.styles.border_top[0] == ""
+
+    drive(make_app(project, mode=None), steps)
+
+
+@pytest.mark.parametrize("theme", THEMES)
+def test_conversation_colors(project, theme):
+    async def steps(pilot) -> None:
+        app = pilot.app
+        conversation = app.screen.conversation
+        assert conversation.has_class("-column")
+        user = await conversation.post(UserInput("Hello"))
+        thought = await conversation.post(AgentThought("Checking"))
+        call = await conversation.post(tool_call("completed"))
+        await pilot.pause(0.1)
+        muted = [
+            thought,
+            call.query_one(ToolCallHeader),
+            conversation.query_one("#info-container CondensedPath"),
+            conversation.query_one("#info-container StatusLine"),
+        ]
+        for widget in muted:
+            assert flat_contrast(widget) >= TEXT_CONTRAST
+        # A user message stands out from the column
+        assert user.background_colors[1] != conversation.background_colors[1]
+        # Shell mode and agent mode have different borders
+        container = conversation.prompt.query_one("#prompt-container")
+        conversation.prompt.prompt_text_area.focus()
+        await pilot.pause(0.1)
+        agent_border = container.styles.border_top
+        conversation.prompt.shell_mode = True
+        await pilot.pause(0.1)
+        assert container.styles.border_top != agent_border
+        assert "$" in "".join(lines(container))
+
+    drive(make_app(project, mode=None, theme=theme), steps)
+
+
+@pytest.mark.parametrize("theme", ["tokyo-night", "textual-light"])
+def test_path_outside_project_is_shown_as_error(project, theme):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        path = conversation.query_one("#info-container CondensedPath")
+        await pilot.pause()
+        normal = path.styles.color
+        conversation.working_directory = str(project.parent)
+        await pilot.pause(0.1)
+        assert path.styles.color != normal
+        error = Color.parse(pilot.app.get_css_variables()["error"])
+        red, green, blue = path.styles.color.rgb
+        assert red > green and red > blue, error
+
+    drive(make_app(project, mode=None, theme=theme), steps)
+
+
+def test_block_cursor_follows_blocks(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        blocks = [
+            await conversation.post(UserInput("Hello")),
+            await conversation.post(AgentThought("Checking")),
+            await conversation.post(tool_call("completed")),
+        ]
+        await pilot.pause(0.2)
+        for block in reversed(blocks):
+            await pilot.press("alt+up")
+            await wait_for(
+                pilot,
+                lambda: (
+                    conversation.cursor.region.y == block.region.y
+                    and conversation.cursor.region.height == block.region.height
+                ),
+            )
+            assert conversation.cursor.region.right == block.region.x - (
+                1 if isinstance(block, ToolCall) else 0
+            )
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_text_selection(project):
+    async def steps(pilot) -> None:
+        app = pilot.app
+        conversation = app.screen.conversation
+        await conversation.post(UserInput("Hello"))
+        thought = await conversation.post(AgentThought("Checking"))
+        await conversation.post(tool_call("completed"))
+        response = await conversation.post(AgentResponse("Done"))
+        await pilot.pause(0.2)
+        # Drag from the second letter of the thought to the second of the response,
+        # which is not included
+        await pilot.mouse_down(thought, offset=(4, 1))
+        await pilot.hover(response, offset=(1, 0))
+        await pilot.mouse_up(response, offset=(1, 0))
+        await pilot.pause(0.1)
+        selected = app.screen.get_selected_text()
+        assert selected.split() == ["hecking", "D"]
+
+    drive(make_app(project, mode=None), steps)
+
+
+# --- Prompt -------------------------------------------------------------------------
+
+
+def test_prompt_and_info_row_are_one_unit(project):
+    async def steps(pilot) -> None:
+        prompt = pilot.app.screen.conversation.prompt
+        container = prompt.query_one("#prompt-container")
+        info = prompt.query_one("#info-container")
+        await pilot.pause()
+        assert info.region.y == container.region.bottom
+        # An inline approval keeps its space
+        prompt.ask(Ask("Run the tests?", PERMISSION_OPTIONS))
+        await wait_for(pilot, lambda: prompt.query_one(Question).display)
+        await pilot.pause(0.1)
+        assert info.region.y == container.region.bottom + 1
+        pilot.app.terminal_alert(False)
+
+    drive(make_app(project, mode=None), steps)
+
+
+ASK_MARGIN = [
+    ({}, (0, 0, 1, 0)),
+    ({"footer": False}, (0, 0, 1, 0)),
+    ({"info-bar": False}, (0, 0, 1, 0)),
+    ({"compact-input": True}, (0, 0, 0, 0)),
+    ({"compact-input": True, "footer": False}, (0, 0, 0, 0)),
+    ({"compact-input": True, "info-bar": False}, (0, 0, 0, 0)),
+]
+
+
+@pytest.mark.parametrize("ui, margin", ASK_MARGIN)
+def test_inline_approval_keeps_its_margin(project, ui, margin):
+    async def steps(pilot) -> None:
+        prompt = pilot.app.screen.conversation.prompt
+        container = prompt.query_one("#prompt-container")
+        prompt.ask(Ask("Run?", PERMISSION_OPTIONS, partial(Static, "rm -rf build")))
+        await wait_for(pilot, lambda: prompt.query_one(Question).display)
+        await pilot.pause(0.1)
+        assert container.styles.margin == Spacing(*margin)
+        assert container.styles.border_top[0] == "tall"
+        assert container.styles.background.a < 1
+        pilot.app.terminal_alert(False)
+
+    drive(make_app(project, mode=None, ui=ui), steps)
+
+
+@pytest.mark.parametrize("size", SIZES)
+@pytest.mark.parametrize("compact", [False, True])
+def test_prompt_at_every_size(project, size, compact):
+    async def steps(pilot) -> None:
+        prompt = pilot.app.screen.conversation.prompt
+        container = prompt.query_one("#prompt-container")
+        info = prompt.query_one("#info-container")
+        await wait_for(pilot, lambda: prompt.has_focus_within)
+        await pilot.press(*"zqj")
+        await pilot.pause(0.1)
+        assert "❯ zqj" in "".join(lines(container))
+        assert container.region.height == (1 if compact else 3)
+        assert info.region.y == container.region.bottom
+        assert "project" in lines(info)[0]
+
+    app = make_app(project, mode=None, ui={"compact-input": compact})
+    drive(app, steps, size)
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_hidden_info_bar_leaves_room_above_footer(project, compact):
+    async def steps(pilot) -> None:
+        screen = pilot.app.screen
+        container = screen.query_one("#prompt-container")
+        await pilot.pause()
+        gap = screen.query_one(Footer).region.y - container.region.bottom
+        assert gap == (0 if compact else 1)
+
+    app = make_app(project, mode=None, ui={"info-bar": False, "compact-input": compact})
+    drive(app, steps)
+
+
+def test_hidden_footer_and_status_settings(project):
+    async def steps(pilot) -> None:
+        screen = pilot.app.screen
+        info = screen.query_one("#info-container")
+        await pilot.pause()
+        assert info.region.bottom == pilot.app.size.height
+        assert not screen.query("StatusLine").first().display
+        assert not screen.query("AgentInfo").first().display
+
+    ui = {"footer": False, "status-line": False, "agent-title": False}
+    drive(make_app(project, mode=None, ui=ui), steps)
+
+
+def test_key_hints(project):
+    async def steps(pilot) -> None:
+        prompt = pilot.app.screen.conversation.prompt
+        await wait_for(pilot, lambda: prompt.has_focus_within)
+        await pilot.pause()
+        text = screen_text(pilot.app)
+        assert "! shell  / commands  @ files" in text
+        assert not set(EMOJI) & set(str(prompt.prompt_text_area.placeholder))
+        prompt.shell_mode = True
+        await pilot.pause()
+        assert "esc prompt mode" in screen_text(pilot.app)
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_footer_fits_at_80_columns(project):
+    async def steps(pilot) -> None:
+        screen = pilot.app.screen
+        await wait_for(pilot, lambda: screen.conversation.prompt.has_focus_within)
+        await pilot.pause(0.2)
+        footer = screen.query_one(Footer)
+        text = lines(footer)[0]
+        for description in ("Send", "Sidebar", "Home", "Sessions", "Help", "Settings"):
+            assert description in text
+        assert footer.max_scroll_x == 0
+        # Keys that are not in the footer are in the help panel
+        await pilot.press("f1")
+        await pilot.resize_terminal(140, 200)
+        await pilot.pause(0.5)
+        text = screen_text(pilot.app)
+        # Wide descriptions wrap in the panel
+        for word in ("Line", "Block", "Focus", "Previous", "Next", "session"):
+            assert word in text
+
+    drive(make_app(project, mode=None), steps, (80, 24))
+
+
+# --- Tabs -------------------------------------------------------------------------
+
+
+def test_tab_state_glyphs(project):
+    async def steps(pilot) -> None:
+        tabs = pilot.app.screen.query_one(SessionsTabs)
+        for state, label in (
+            ("busy", "● [b]x[/]"),
+            ("asking", "❯ [b]x[/]"),
+            ("idle", "○ [b]x[/]"),
+        ):
+            session = SessionDetails(0, "session-9", title="[b]x[/]", state=state)
+            assert tabs.render_session_label(session).plain == label
+
+    drive(make_app(project, mode=None), steps)
+
+
+@pytest.mark.parametrize("value, offset", [("always", 1), ("never", 0)])
+def test_throbber_is_below_the_session_bar(project, value, offset):
+    async def steps(pilot) -> None:
+        screen = pilot.app.screen
+        await pilot.pause()
+        throbber = screen.query_one("#throbber", Throbber)
+        tabs = screen.query_one(SessionsTabs)
+        screen.conversation.busy_count = 1
+        await pilot.pause()
+        assert tabs.display is (value == "always")
+        assert throbber.styles.offset.y.value == offset
+        assert throbber.region.y == offset
+        if value == "always":
+            assert "New Session" in lines(tabs)[0]
+            assert throbber.region.y == tabs.region.bottom - 1
+
+    drive(make_app(project, mode=None, ui={"sessions-bar": value}), steps)
+
+
+# --- Everything --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("theme", ["tokyo-night", "textual-light", "ansi-dark", "ansi-light"])
+@pytest.mark.parametrize("size", SIZES)
+def test_no_emoji_on_screen(project, theme, size):
+    async def steps(pilot) -> None:
+        app = pilot.app
+        if theme.startswith("ansi"):
+            app.theme = theme
+        conversation = app.screen.conversation
+        await conversation.post(UserInput("Hello"))
+        await conversation.post(AgentThought("Checking"))
+        for status in ("completed", "pending", "in_progress", "failed"):
+            await conversation.post(tool_call(status, call_id=f"call-{status}"))
+        await pilot.pause(0.2)
+        # The cursor rail is drawn with a half block
+        assert not set(EMOJI) - {"▌"} & set(screen_text(app))
+
+    settings = {} if theme.startswith("ansi") else {"theme": theme}
+    drive(make_app(project, mode=None, **settings), steps, size)
+
+
+def test_request_shows_command_in_full(project):
+    """An inline approval is not narrowed or cut off by the sidebar."""
+
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        request(conversation, TEXT_CONTENT, "execute")
+        question = conversation.prompt.query_one(Question)
+        await wait_for(pilot, lambda: question.display and question.has_focus)
+        await pilot.pause(0.2)
+        assert question.region.x < 10
+        assert question.region.width > 70
+
+    drive(make_app(project, mode=None), steps, (80, 24))

@@ -25,7 +25,6 @@ Menu {
 
 
 Plan {        
-    color: $primary;
     border: none;
     background: transparent;
           
@@ -37,19 +36,32 @@ Plan {
     border-title-align: center;
 
     .-no-plan {
-        text-style: dim italic;
+        color: $ui-muted;
+        text-style: none;
+        padding: 0 1;
+        column-span: 2;
     }
-
-    .plan {
-        color: $text-primary;
+    .plan, .status {
+        color: $ui-muted;
     }
-
     .status {
-        padding: 0 0 0 0;
-        color: $text-primary;        
-    }    
+        padding: 0;
+    }
+    .status-in_progress {
+        color: $foreground;
+        text-style: bold;
+    }
+    .status.status-in_progress {
+        color: $ui-focus;
+    }
+    .status.status-completed {
+        color: $text-success;
+    }
+    .plan.-complete {
+        color: $ui-muted;
+    }
     .status-pending {
-        opacity: 0.6;
+        opacity: 1;
     }    
 }
 
@@ -84,11 +96,29 @@ Conversation {
     
     &.-column {
         max-width: 100;             
-        background: black 7%;   
-        
-        #info-container {            
-            margin: 1 1;
-        }                  
+        background: black 7%;
+
+        # The column is darker than the background. On light themes that is too dark
+        # for $ui-muted text, and the same as $ui-raised.
+        &:light {
+            AgentThought, ToolCall.-completed ToolCallHeader,
+            #info-container CondensedPath, #info-container StatusLine,
+            #title-container SessionLabel {
+                color: auto 62%;
+            }
+            #title-container SessionLabel.-current {
+                color: $foreground;
+            }
+            .-working-directory-out-of-bounds #info-container CondensedPath {
+                color: $text-error;
+            }
+            AgentThought {
+                border-title-color: auto 62%;
+            }
+            UserInput, ShellResult, AgentResponse MarkdownFence {
+                background: $background;
+            }
+        }
     }
     
     Contents {        
@@ -115,10 +145,10 @@ Conversation {
             height: 0;            
             width: 1;     
                                  
-            border-left: outer $text-accent;
+            border-left: outer $ui-focus;
             visibility: visible;
             &.-blink {
-                border-left: outer $text-accent 20%;
+                border-left: outer $ui-focus 20%;
             } 
         }
     }        
@@ -129,8 +159,11 @@ Conversation {
         overflow-x: auto;
         scrollbar-size-horizontal: 0;
         layout: stream;
-        & > MarkdownBlock:last-child {            
+        & > MarkdownBlock:last-child {
             margin-bottom: 0;
+        }
+        MarkdownFence {
+            background: $ui-raised;
         }
     }
 
@@ -139,12 +172,16 @@ Conversation {
     }
 
     AgentThought {
-        background: $ui-raised;
-        color: $ui-muted;        
-        min-height: 1;        
-        margin: 1 1 1 0;              
-        padding:  0 1 0 1;
-        border: blank transparent;
+        background: transparent;
+        color: $ui-muted;
+        min-height: 2;
+        margin: 1 1 1 0;
+        padding: 0 1 0 2;
+        # The same geometry with and without focus
+        border-left: blank transparent;
+        border-top: blank transparent;
+        border-title-color: $ui-muted;
+        border-title-style: bold;
         overflow-x: auto;
         scrollbar-size-horizontal: 0;
         layout: stream;
@@ -154,10 +191,11 @@ Conversation {
        
         &.-loading {            
             background: transparent !important;
+            border: none;
             padding: 0;
-            margin: 0;            
+            margin: 0;
         }
-        max-height: 10;
+        max-height: 9;
         overflow-y: auto;
         scrollbar-visibility: hidden;
 
@@ -170,14 +208,15 @@ Conversation {
             }
         }
         &:focus {
-            border: round $ui-focus;
+            border-left: outer $ui-focus;
+            border-top: blank transparent;
+            border-title-color: $ui-focus;
         }
     }
 
-    ToolCall {    
-        # margin: 0 0 0 0 !important;    
-        margin: 0 0 0 1 !important;        
-        
+    ToolCall {
+        margin: 0 1 0 1 !important;
+
         width: 1fr;
         layout: stream;
         height: auto;        
@@ -217,14 +256,15 @@ Conversation {
             }
         }
         
-        ToolCallHeader {  
-            color: $text-secondary;   
-            pointer: pointer;       
-            width: auto;
-            max-width: 1fr;   
-            margin: 0 1 0 0;    
+        ToolCallHeader {
+            color: $foreground;
+            pointer: pointer;
+            width: 1fr;
             text-wrap: nowrap;
             text-overflow: ellipsis;
+        }
+        &.-completed ToolCallHeader {
+            color: $ui-muted;
         }        
     }
     padding-left: 1;  
@@ -447,7 +487,7 @@ Prompt {
 
     PromptContainer {       
         height: auto;
-        margin: 0 0 1 0;
+        margin: 0;
         border: round $ui-line;
         border-subtitle-align: left;
         border-subtitle-style: reverse;
@@ -490,6 +530,7 @@ Prompt {
 
     # Approval requests
     &.-mode-ask #prompt-container {
+        margin: 0 0 1 0;
         border: tall transparent;
         &:dark {
             background: black 10%;
@@ -512,30 +553,24 @@ Prompt {
     #info-container {                
         
         height: 1;
-        margin: 1 1;
-        # padding: 1 0;
-        
+        margin: 0 1 1 1;
+
         AgentInfo {
             padding: 0 1;
-            margin: 0 1 0 0;
-            color: $text-primary;
-            background: $primary 10%;
-            width: auto;           
+            color: $foreground;
+            width: auto;
         }
 
         CondensedPath { 
-            &:first-of-type {
-                margin: 0 1 0 0;
-            }
             margin: 0 1;
-            width: 1fr;            
+            width: 1fr;
             height: 1;
             text-wrap: nowrap;
-            color: $text-secondary;            
+            color: $ui-muted;
         }
 
-        StatusLine {            
-            color: $secondary 70%;    
+        StatusLine {
+            color: $ui-muted;    
             margin: 0 1;
             width: auto;
             height: 1;    
@@ -547,8 +582,7 @@ Prompt {
         ModeInfo {
             padding: 0 1;
             margin: 0 0;
-            color: $text-secondary;
-            background: $secondary 10%;
+            color: $foreground;
             dock: right; 
             display: none;
         }        
@@ -597,11 +631,20 @@ ModeSwitcher {
 
 MainScreen {    
     background: $background;
-    layers: sidebar screen base;    
+    layers: base screen sidebar;
+
+    # Below 100 columns the sidebar covers the conversation while it has focus
+    &.-narrow SideBar {
+        layer: sidebar;
+        offset-x: -100%;
+        &:focus-within {
+            offset-x: 0;
+        }
+    }
 
     SideBar {        
         border-right: solid $ui-line;
-        background: transparent;        
+        background: $background;
         dock: left;
 
         overflow: hidden scroll;
@@ -617,6 +660,7 @@ MainScreen {
                          
         DirectoryTree {  
             height: 1fr;                                  
+            padding-left: 1;
             background: transparent;
             &:focus {
                 background-tint: transparent;
@@ -642,6 +686,7 @@ MainScreen {
             width: 1fr;                  
             height: 1fr;              
             min-height: 3;
+            padding-bottom: 0;
 
             &.-collapsed {
                 height: auto;
@@ -656,7 +701,10 @@ MainScreen {
                                
             Contents {                
                 height: 1fr;
-                padding: 1 0 0 0;                                           
+                padding: 0;
+            }
+            CollapsibleTitle {
+                text-style: bold;
             }
         }
 
