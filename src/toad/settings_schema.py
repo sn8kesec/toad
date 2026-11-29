@@ -287,7 +287,7 @@ SCHEMA: list[SchemaDict] = [
             {
                 "key": "allow_commands",
                 "title": "Allow commands",
-                "help": "List of commands (one per line) which should be considered shell commands by default, rather than a part of a prompt.",
+                "help": "List of commands (one per line) offered as completions in shell mode. Start a shell command with [bold]![/].",
                 "type": "text",
                 "default": "python\ngit\nls\ncat\ncd\nmv\ncp\ntree\nrm\necho\nrmdir\nmkdir\ntouch\nopen\npwd\nnano\nhead\ntail",
             },

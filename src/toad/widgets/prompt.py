@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-import shlex
+import re
 from typing import TYPE_CHECKING, Callable, Literal, Self
 
 from textual import on
@@ -211,13 +211,14 @@ See on-screen instructions for details.
         if (
             not self.shell_mode
             and self.cursor_location == (0, 0)
-            and event.character in {"!", "$"}
+            and event.character == "!"
         ):
             self.post_message(self.RequestShellMode())
             event.prevent_default()
         elif self.shell_mode and event.key == "tab":
             event.prevent_default()
-        elif event.key != "escape":
+        elif event.key not in ("escape", "right"):
+            # Right accepts the suggestion, so it must still be there
             self.suggestions = None
             self.suggestion = ""
 
@@ -268,21 +269,30 @@ See on-screen instructions for details.
                 )
             )
             return
-        if self.suggestion:
-            if " " not in self.text:
-                self.insert(self.suggestion + " ")
-            else:
-                prompt = self.query_ancestor(Prompt)
-                last_token = shlex.split(self.text + self.suggestion)[-1]
-                last_token_path = Path(prompt.working_directory) / last_token
-                if last_token_path.is_dir():
-                    self.insert(self.suggestion)
-                else:
-                    self.insert(self.suggestion + " ")
-                self.suggestion = ""
-            return
+        # Enter runs what is typed. A suggestion is accepted with right or tab.
+        self.suggestion = ""
+        self.suggestions = None
         self.post_message(UserInputSubmitted(self.text, self.shell_mode))
         self.clear()
+
+    def action_cursor_right(self, select: bool = False) -> None:
+        if (
+            self._has_cursor
+            and self.suggestion
+            and not select
+            and self.cursor_at_end_of_text
+        ):
+            suggestion = self.suggestion
+            if self.suggestions is not None:
+                # A path suggestion is one argument, whatever it contains
+                suggestion = re.sub(r"([^\w@%+=:,./~-])", r"\\\1", suggestion)
+            self.suggestion = ""
+            self.suggestions = None
+            self.insert(suggestion)
+            return
+        # The base class would insert the suggestion wherever the cursor is
+        self.suggestion = ""
+        super().action_cursor_right(select)
 
     def action_cursor_up(self, select: bool = False):
         if self.selection.is_empty and not select:
@@ -331,6 +341,13 @@ See on-screen instructions for details.
         prompt = self.query_ancestor(Prompt)
 
         if not self.cursor_at_end_of_text:
+            return
+
+        if self.suggestion and self.suggestions is None and " " not in self.text:
+            # Completing the command itself, from history. After the first
+            # word, tab completes paths, and right accepts a history suggestion.
+            self.insert(self.suggestion)
+            self.suggestion = ""
             return
 
         _cursor_row, cursor_column = prompt.prompt_text_area.selection.end
@@ -616,26 +633,6 @@ class Prompt(containers.VerticalGroup):
             )
             self.prompt_text_area.highlight_language = "markdown"
 
-    @property
-    def likely_shell(self) -> bool:
-        text = self.prompt_text_area.text
-        if "\n" in text or " " in text or not text.strip():
-            return False
-
-        shell_commands = {
-            command.strip()
-            for command in self.app.settings.get(
-                "shell.allow_commands", expect_type=str
-            ).split()
-        }
-        if text.split(" ", 1)[0] in shell_commands:
-            return True
-        return False
-
-    @property
-    def is_shell_mode(self) -> bool:
-        return self.shell_mode or self.likely_shell
-
     def focus(self, scroll_visible: bool = True) -> Self:
         if self._ask is not None:
             self.question.focus()
@@ -669,9 +666,6 @@ class Prompt(containers.VerticalGroup):
         text = event.text_area.text
 
         self.multi_line = "\n" in text or "```" in text
-
-        if not self.multi_line and self.likely_shell:
-            self.shell_mode = True
 
         self.update_prompt()
 
