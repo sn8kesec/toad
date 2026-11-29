@@ -446,8 +446,9 @@ class Conversation(containers.Vertical):
         Returns:
             `True` if the prompt may be sent.
         """
-        if text.strip().startswith("/toad:"):
-            # Handled by `slash_command`, and never sent to the agent
+        if not text.strip() or text.strip().startswith("/toad:"):
+            # Nothing to send, or handled by `slash_command`. Neither reaches
+            # the agent, so neither holds the guard.
             return True
         if self.agent is None:
             return True
@@ -849,12 +850,12 @@ class Conversation(containers.Vertical):
                 await self.post_shell(event.body)
             self.window.scroll_end(animate=False)
         elif text := event.body.strip():
-            await self.prompt_history.append(event.body)
-            self.prompt_history_index = 0
-            if text.startswith("/") and await self.slash_command(text):
-                # Toad has processed the slash command.
-                return
             try:
+                await self.prompt_history.append(event.body)
+                self.prompt_history_index = 0
+                if text.startswith("/") and await self.slash_command(text):
+                    # Toad has processed the slash command.
+                    return
                 await self.post(UserInput(text))
                 self.window.scroll_end(animate=False)
                 self._loading = await self.post(
@@ -894,9 +895,8 @@ class Conversation(containers.Vertical):
             )
         finally:
             self.busy_count -= 1
-            # On every way out, or the prompt would refuse input for good
-            self._prompt_pending = False
-            self.turn = "client"
+            # On every way out, or the prompt would refuse input for good.
+            # The guard is released there, once, after the turn is cleaned up.
             self.call_later(self.agent_turn_over, stop_reason)
 
     async def agent_turn_over(self, stop_reason: str | None) -> None:

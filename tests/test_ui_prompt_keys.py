@@ -537,3 +537,57 @@ def test_quit_question_has_its_own_five_seconds(project, monkeypatch):
         assert exits == [True]
 
     drive(make_app(project, mode=None), steps)
+
+
+def test_blank_startup_prompt_does_not_hold_the_guard(project):
+    async def steps(pilot) -> None:
+        conversation, agent = await with_agent(pilot)
+        conversation._initial_prompt = "   "
+        conversation.agent_ready = False
+        conversation.agent_ready = True
+        await wait_for(pilot, lambda: conversation._initial_prompt is None)
+        await pilot.pause(0.3)
+        assert not conversation._prompt_pending
+        await type_text(pilot, "real")
+        await pilot.press("enter")
+        await wait_for(pilot, lambda: agent.prompts == ["real"])
+        agent.finish.set()
+        await wait_for(pilot, lambda: conversation.turn == "client")
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_guard_is_held_until_the_turn_is_cleaned_up(project):
+    """A prompt sent as the turn ends is refused, or sent once. Never dropped."""
+
+    async def steps(pilot) -> None:
+        conversation, agent = await with_agent(pilot)
+        text_area = conversation.prompt.prompt_text_area
+        await type_text(pilot, "first")
+        await pilot.press("enter")
+        await wait_for(pilot, lambda: agent.prompts == ["first"])
+        released: list[bool] = []
+        turn_over = conversation.agent_turn_over
+
+        async def record(stop_reason) -> None:
+            # Enter arrives after the agent answered and before the cleanup
+            text_area.insert("second")
+            text_area.action_submit()
+            released.append(conversation._prompt_pending)
+            await turn_over(stop_reason)
+
+        conversation.agent_turn_over = record
+        agent.finish.set()
+        await wait_for(pilot, lambda: released)
+        await wait_for(pilot, lambda: conversation.turn == "client")
+        await pilot.pause(0.3)
+        # Refused, with the draft kept
+        assert released == [True]
+        assert agent.prompts == ["first"] and conversation.prompt.text == "second"
+        del conversation.agent_turn_over
+        await pilot.press("enter")
+        await wait_for(pilot, lambda: agent.prompts == ["first", "second"])
+        agent.finish.set()
+        await wait_for(pilot, lambda: conversation.turn == "client")
+
+    drive(make_app(project, mode=None), steps)
