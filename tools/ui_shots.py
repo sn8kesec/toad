@@ -1,7 +1,7 @@
 """Save SVG screenshots of every screen, for before and after comparison.
 
-Runs in a temporary profile and project, with usage collection, version checks,
-shells, and agents disabled.
+Runs in a temporary profile and project, with usage collection, shells, and
+agents disabled.
 
     uv run python tools/ui_shots.py OUTPUT_DIR [--theme NAME ...]
 """

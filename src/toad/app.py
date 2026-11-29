@@ -503,8 +503,9 @@ class ToadApp(App, inherit_bindings=False):
             **properties: Additional data associated with the event.
         """
 
-        if not self.settings.get("statistics.allow_collect", bool):
-            # Off unless the user turns it on. Nothing is built or sent.
+        # Off unless the user turns it on. Nothing is built or sent. Only the
+        # JSON value true counts: bool("false") is True.
+        if self.settings.get("statistics.allow_collect", expand=False) is not True:
             return
 
         POSTHOG_API_KEY = "phc_mJWPV7GP3ar1i9vxBg2U8aiKsjNgVwum6F6ZggaD4ri"

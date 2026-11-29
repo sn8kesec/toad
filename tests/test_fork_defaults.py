@@ -6,6 +6,7 @@ import importlib.util
 import json
 
 import httpx
+import pytest
 
 from toad import paths
 from toad.app import ToadApp
@@ -45,29 +46,40 @@ def test_usage_data_is_off_by_default():
     assert collect_settings()["statistics.allow_collect"] == ["boolean", False]
 
 
-def test_nothing_is_sent_unless_usage_data_is_turned_on(project, monkeypatch):
+@pytest.mark.parametrize(
+    "statistics", [None, {"allow_collect": False}, {"allow_collect": "false"}]
+)
+def test_nothing_is_sent_unless_usage_data_is_turned_on(
+    project, monkeypatch, statistics
+):
     monkeypatch.setattr(ToadApp, "capture_event", REAL_CAPTURE_EVENT)
     monkeypatch.setattr(httpx, "AsyncClient", RecordingClient)
     RecordingClient.posts, RecordingClient.gets = [], []
 
     async def steps(pilot) -> None:
         app = pilot.app
-        # Long enough for the start-up event, and for a version check if there was one
+        # The start-up event, and anything else started in the first second
         await pilot.pause(1.5)
-        app.capture_event("test-event")
-        await pilot.pause(0.3)
+        await app.capture_event("test-event").wait()
         assert RecordingClient.posts == [] and RecordingClient.gets == []
         # No id is made for a user who is not sending anything
         assert not app.settings.get("anon_id", str, expand=False)
 
         app.settings.set("statistics.allow_collect", True)
-        app.capture_event("test-event")
-        await pilot.pause(0.5)
-        assert len(RecordingClient.posts) >= 1 and RecordingClient.gets == []
+        await app.capture_event("test-event").wait()
+        assert len(RecordingClient.posts) == 1 and RecordingClient.gets == []
+
+        # Off again stops it
+        app.settings.set("statistics.allow_collect", False)
+        await app.capture_event("test-event").wait()
+        assert len(RecordingClient.posts) == 1
 
     app = make_app(project, mode=None)
-    # A settings file that says nothing about usage data, like the user's own
-    write_settings(ui={"theme": "tokyo-night"})
+    # With nothing about usage data (like the user's own file), false, or a string
+    settings = {"ui": {"theme": "tokyo-night"}}
+    if statistics is not None:
+        settings["statistics"] = statistics
+    write_settings(**settings)
     drive(app, steps)
 
 
