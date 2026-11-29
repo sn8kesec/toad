@@ -273,12 +273,15 @@ def test_launcher_arrow_keys(project):
         assert grid.highlighted == 2
         await pilot.press("left")
         assert grid.highlighted == 1
-        width, _ = grid.grid_size
-        assert width < len(LAUNCHER_AGENTS)
-        await pilot.press("left", "down")
-        assert grid.highlighted == width
+        await pilot.press("left", "left")
+        assert grid.has_focus and grid.highlighted == 0
+        for index in range(1, len(LAUNCHER_AGENTS)):
+            await pilot.press("down")
+            assert grid.has_focus and grid.highlighted == index
+        await pilot.press("right")
+        assert grid.has_focus and grid.highlighted == len(LAUNCHER_AGENTS) - 1
         await pilot.press("up")
-        assert grid.highlighted == 0
+        assert grid.highlighted == len(LAUNCHER_AGENTS) - 2
 
     drive(make_app(project), steps)
 
@@ -288,16 +291,19 @@ def test_arrow_keys_cross_sections(project):
         await wait_for_agents(pilot)
         screen = pilot.app.screen
         grids = list(screen.query(GridSelect))
-        launcher = grids[0]
-        launcher.highlight_last()
-        await pilot.press("down")
-        assert screen.focused is grids[1]
-        assert grids[1].highlighted == 0
-        await pilot.press("up")
-        assert screen.focused is launcher
-        launcher.highlighted = 0
+        for grid, below in zip(grids, [*grids[1:], grids[0]]):
+            assert screen.focused is grid and grid.highlighted == 0
+            for _ in grid.children[1:]:
+                await pilot.press("down")
+            assert screen.focused is grid
+            assert grid.highlighted == len(grid.children) - 1
+            await pilot.press("down")
+            assert screen.focused is below and below.highlighted == 0
         await pilot.press("up")
         assert screen.focused is grids[-1]
+        assert grids[-1].highlighted == len(grids[-1].children) - 1
+        await pilot.press("down")
+        assert screen.focused is grids[0] and grids[0].highlighted == 0
 
     drive(make_app(project), steps)
 
@@ -310,7 +316,9 @@ def test_tab_order_on_home(project):
         assert [w for w in screen.focus_chain if isinstance(w, GridSelect)] == grids
         for grid in grids[1:]:
             await pilot.press("tab")
-            assert screen.focused is grid
+            assert screen.focused is grid and grid.highlighted == 0
+            grid.highlight_last()
+            assert grid.highlighted == len(grid.children) - 1
         await pilot.press("shift+tab")
         assert screen.focused is grids[-2]
 

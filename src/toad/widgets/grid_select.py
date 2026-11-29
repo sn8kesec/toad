@@ -56,17 +56,24 @@ class GridSelect(containers.ItemGrid, can_focus=True):
         classes: str | None = None,
         min_column_width: int = 30,
         max_column_width: int | None = None,
+        single_column: bool = False,
     ):
         super().__init__(
             name=name,
             id=id,
             classes=classes,
-            min_column_width=min_column_width,
-            max_column_width=max_column_width,
+            min_column_width=None if single_column else min_column_width,
+            max_column_width=None if single_column else max_column_width,
         )
+        self._single_column = single_column
+        if single_column:
+            self.styles.grid_size_columns = 1
 
     @property
     def grid_size(self) -> tuple[int, int] | None:
+        if self._single_column:
+            # Available before layout
+            return (1, len(self.children)) if self.children else None
         assert isinstance(self.layout, GridLayout)
         return self.layout.grid_size
 
@@ -187,7 +194,8 @@ class GridSelect(containers.ItemGrid, can_focus=True):
                 else:
                     self.highlighted = self.children.index(widget)
                 break
-        self.focus()
+        # A long column may not fit, and scrolling to it would move the clicked item
+        self.focus(scroll_visible=not self._single_column)
 
     def action_select(self):
         if self.highlighted is not None:

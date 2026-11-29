@@ -4,6 +4,7 @@
   "toad.screens.action_modal.ActionModal": [["escape", "dismiss_modal", false, false]],
   "toad.screens.agent_modal.AgentModal": [["escape", "dismiss(None)", false, false], ["space", "dismiss('launch')", true, false]],
   "toad.screens.command_edit_modal.CommandEditModal": [["ctrl+c", "copy", false, false], ["escape", "dismiss", false, false]],
+  "toad.screens.fractal_modal.FractalModal": [["escape", "dismiss(None)", false, false]],
   "toad.screens.main.MainScreen": [["ctrl+b", "show_sidebar", false, false], ["f20", "show_sidebar", false, false], ["ctrl+h", "go_home", false, false], ["ctrl+left_square_bracket", "session_previous", false, false], ["ctrl+right_square_bracket", "session_next", false, false]],
   "toad.screens.permissions.PermissionsScreen": [["j", "next", false, false], ["k", "previous", false, false], ["tab", "app.focus_next", true, false], ["shift+tab", "app.focus_previous", true, false], ["a", "select_kind(('allow_once', 'allow'))", true, false], ["A", "select_kind('allow_always')", true, false], ["r", "select_kind(('reject_once', 'reject'))", true, false], ["R", "select_kind('reject_always')", true, false]],
   "toad.screens.session_resume_modal.SessionResumeModal": [["escape", "dismiss", false, false]],
