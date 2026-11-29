@@ -1,122 +1,134 @@
 SessionsScreen {
-    
-    # background: transparent;
-    # background: $background 40%;
     background: $background;
 
-
-    #title-container {
-        padding: 1 1 0 1;              
-        color: $text-success;
-        visibility: hidden;
-        & > * {
-            visibility: visible;
-        }
+    #title {
+        padding: 1 2;
+        text-style: bold;
     }
 
     .instructions {
         width: auto;
-        margin: 1 1;
+        margin: 0 2;
         color: $ui-muted;
-        text-style: italic;
     }
 
-
-    SessionGridSelect {   
+    SessionGridSelect {
         &:empty {
             visibility: hidden;
-        }              
+        }
         width: 1fr;
-        margin: 0 1 1 1;
-        padding: 1 0 !important;                
+        grid-size: 1;
+        margin: 0 1;
+        padding: 0;
     }
 
-    SessionSummary {       
-        border: blank;
-        background: $ui-raised;
-        width: auto;
-            
-        margin: 0;
-        pointer: pointer;
+    SessionSummary {
         height: auto;
-        padding: 1 0 1 0;
+        padding: 0 1 0 0;
+        border-left: outer transparent;
+        pointer: pointer;
 
-        Rule {
-            margin: 0;
+        &:hover {
+            background: $ui-raised;
         }
-        
-        &.-highlight {                           
-            border: round $ui-focus;            
+
+        &.-highlight {
+            background: $ui-raised;
+            border-left: outer $ui-focus;
         }
-    
-        CondensedPath {
-            color: $text-warning;
-            width: 1fr;
+
+        .icon, BusyIndicator {
+            width: 3;
+            margin: 0 1 0 0;
+            text-align: center;
+            color: $ui-muted;
         }
-        
+
         BusyIndicator {
-            display: None;   
-            text-opacity: 0.85;     
+            display: none;
+        }
+
+        .details {
+            width: 1fr;
+            height: 1;
+            grid-size: 3 1;
+            grid-columns: 2fr 1fr 1fr;
+            grid-rows: 1;
+            grid-gutter: 0 2;
+        }
+
+        .title, .subtitle {
+            width: 1fr;
+            text-wrap: nowrap;
+            text-overflow: ellipsis;
+        }
+
+        .subtitle, CondensedPath {
+            color: $ui-muted;
+        }
+
+        .status {
+            width: 20;
+            margin: 0 0 0 2;
+            layout: horizontal;
+        }
+
+        .state {
+            width: 11;
+            color: $ui-muted;
+        }
+
+        .current {
+            margin: 0 0 0 2;
+            visibility: hidden;
+            color: $ui-muted;
+        }
+
+        &.-current .current {
+            visibility: visible;
         }
 
         &.-state-busy {
-            padding: 0 0 1 0;
-            Rule {
-                display: none;
-            }
-            BusyIndicator {
-                display: block;
-            }
-        }
-        &.-state-idle {
             .icon {
-                color: $text-secondary;
-            }
-            Rule {
-                display: block;
-                color: $text-secondary;
-            }
-            BusyIndicator {
                 display: none;
             }
+            BusyIndicator {
+                display: block;
+            }
         }
+
         &.-state-asking {
+            .icon, .state {
+                color: $text-warning;
+            }
             .icon {
-                color: $text-accent;
+                text-style: bold;
             }
-            Rule {
-                color: $text-accent;
+            &.-blink .icon {
+                opacity: 0.2;
             }
-            &.-blink {
-                .icon {
-                    opacity: 0.2;
-                }
-                Rule {
-                    opacity: 0.2;
-                }
-            }
-        }
-        
-
-        .icon {            
-            width: 3;
-            text-align: center;
-            color: $text-secondary;
-        }
-
-        .title {
-            width: 1fr;
-        }
-        .subtitle {
-            color: $text-secondary;
-            text-style: italic; 
-        }
-        BusyIndicator {
-            opacity: 1;
-        }
-        &.-state-busy BusyIndicator {
-            opacity: 1;
         }
     }
 
+    &.-narrow SessionGridSelect {
+        grid-gutter: 1 0;
+    }
+
+    &.-narrow SessionSummary {
+        .details {
+            height: 2;
+            grid-size: 2 2;
+            grid-columns: 1fr 1fr;
+        }
+        .title {
+            column-span: 2;
+        }
+        .status {
+            width: 11;
+            layout: vertical;
+        }
+        .current {
+            margin: 0;
+        }
+    }
 }
