@@ -63,6 +63,8 @@ PermissionsScreen {
     
     #nav-container {
         width: auto;
+        # Leave room for the diff beside a long path, which wraps
+        max-width: 40vw;
         height: 1fr;       
         Select {
             width: auto;

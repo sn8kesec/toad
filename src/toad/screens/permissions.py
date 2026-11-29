@@ -1,4 +1,5 @@
-import os
+from pathlib import Path
+
 from textual import work, on
 from textual.app import ComposeResult
 from textual import containers
@@ -16,6 +17,7 @@ from toad.answer import Answer
 from toad.widgets.question import Question
 
 from toad.app import ToadApp
+from toad.display_path import get_display_path
 
 SOURCE1 = '''\
 def loop_first(values: Iterable[T]) -> Iterable[tuple[bool, T]]:
@@ -176,6 +178,7 @@ class PermissionsScreen(Screen[Answer]):
         diffs: list[tuple[str, str, str | None, str]] | None = None,
         agent_name: str = "The Agent",
         *,
+        project_path: Path | None = None,
         name: str | None = None,
         id: str | None = None,
         classes: str | None = None,
@@ -185,6 +188,8 @@ class PermissionsScreen(Screen[Answer]):
         Args:
             options: Potential answers to the permission request.
             diffs: List of diffs to display, tuples of (PATH1, PATH2, SOURCE1, SOURCE2)
+            agent_name: Name of the agent.
+            project_path: Project directory, used to show relative paths.
             name: Textual name attribute.
             id: Textual id attribute.
             classe: Textual classes.
@@ -193,6 +198,7 @@ class PermissionsScreen(Screen[Answer]):
         self.options = options
         self.diffs = diffs
         self.agent_name = agent_name
+        self.project_path = project_path
 
     def get_diff_type(self) -> str:
         app = self.app
@@ -277,13 +283,18 @@ class PermissionsScreen(Screen[Answer]):
         option_id = f"item-{self.index}"
         from toad.widgets.diff_view import make_diff
 
-        diff_view = make_diff(path1, path2, before, after, id=option_id)
+        path, outside = get_display_path(path2, self.project_path)
+        diff_view = make_diff(path, path, before, after, id=option_id)
         await diff_view.prepare()
 
         await self.tool_container.mount(diff_view)
 
-        option_text = f"📄 {os.path.basename(path1)}"
-        self.navigator.add_option(Option(option_text, option_id))
+        label = Content(path)
+        if outside:
+            label = Content.assemble(
+                label, "\n", ("outside project", "bold $text-warning")
+            )
+        self.navigator.add_option(Option(label, option_id))
 
     @on(OptionList.OptionHighlighted)
     def on_option_highlighted(self, event: OptionList.OptionHighlighted):

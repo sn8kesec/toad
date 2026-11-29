@@ -1230,7 +1230,10 @@ class Conversation(containers.Vertical):
                     sound="question",
                 )
                 permissions_screen = PermissionsScreen(
-                    options, diffs, agent_name=self.agent_title or "The Agent"
+                    options,
+                    diffs,
+                    agent_name=self.agent_title or "The Agent",
+                    project_path=Path(self.project_path),
                 )
                 result = await self.app.push_screen_wait(
                     permissions_screen, mode=self.screen.id
