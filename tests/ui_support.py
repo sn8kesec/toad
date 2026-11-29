@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import inspect
 import json
+import webbrowser
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -16,8 +19,10 @@ from toad import paths
 from toad.acp.agent import Agent as ACPAgent
 from toad.answer import Answer
 from toad.app import ToadApp
+from toad.directory_watcher import DirectoryWatcher
 from toad.settings_schema import SCHEMA
 from toad.shell import Shell
+from toad.widgets.command_pane import CommandPane
 
 LAUNCHER_AGENTS = [
     "claude.com",
@@ -42,11 +47,36 @@ PERMISSION_DIFF = (
 )
 
 
-def stub_side_effects(setattr: Callable[[object, str, Any], None]) -> None:
+@dataclass
+class SideEffects:
+    """What the app tried to do outside its own process."""
+
+    executed: list[str] = field(default_factory=list)
+    """Commands given to a command pane (installers)."""
+    opened: list[str] = field(default_factory=list)
+    """URLs given to the browser."""
+    refused: list[str] = field(default_factory=list)
+    """Subprocesses that no stub expected."""
+
+
+def stub_side_effects(setattr: Callable[[object, str, Any], None]) -> SideEffects:
     """Disable the network, desktop, shell, and agent side effects of running Toad."""
+    effects = SideEffects()
 
     async def no_agent(self, message_target=None) -> None:
         return None
+
+    async def refuse(command, *args, **kwargs):
+        effects.refused.append(str(command))
+        raise RuntimeError(f"Refused to run {command!r}")
+
+    def execute(self, command: str, *, final: bool = True):
+        effects.executed.append(command)
+        return asyncio.create_task(asyncio.sleep(0))
+
+    def open_url(*args, **kwargs) -> bool:
+        effects.opened.append(str(args[-1]))
+        return True
 
     for method in (
         "capture_event",
@@ -56,8 +86,16 @@ def stub_side_effects(setattr: Callable[[object, str, Any], None]) -> None:
         "copy_to_clipboard",
     ):
         setattr(ToadApp, method, lambda *args, **kwargs: None)
-    setattr(Shell, "start", lambda self: None)
+    setattr(ToadApp, "open_url", open_url)
+    setattr(webbrowser, "open", lambda url, *args, **kwargs: open_url(url))
+    setattr(Shell, "start", lambda self: self._ready_event.set())
     setattr(ACPAgent, "start", no_agent)
+    setattr(CommandPane, "execute", execute)
+    setattr(DirectoryWatcher, "start", lambda self: None)
+    # Every process Toad starts goes through asyncio.
+    setattr(asyncio, "create_subprocess_shell", refuse)
+    setattr(asyncio, "create_subprocess_exec", refuse)
+    return effects
 
 
 def write_settings(
@@ -142,6 +180,20 @@ def collect_settings(schema: Any = SCHEMA, prefix: str = "") -> dict[str, Any]:
         settings[key] = [item["type"], item.get("default")]
         settings.update(collect_settings(item.get("fields", []), f"{key}."))
     return settings
+
+
+def editable_settings(schema: Any = SCHEMA, prefix: str = "") -> set[str]:
+    """Keys of every setting the settings screen must offer."""
+    keys: set[str] = set()
+    for item in schema:
+        if not item.get("editable", True):
+            continue
+        key = f"{prefix}{item['key']}"
+        if item["type"] == "object":
+            keys |= editable_settings(item["fields"], f"{key}.")
+        else:
+            keys.add(key)
+    return keys
 
 
 def collect_contract() -> dict[str, Any]:

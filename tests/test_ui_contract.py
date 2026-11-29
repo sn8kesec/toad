@@ -7,14 +7,16 @@ import json
 from typing import Any, Awaitable, Callable
 
 import pytest
+from textual.css.query import NoMatches
 from textual.geometry import Region
-from textual.widgets import Checkbox, Footer, Input, Label, Select
+from textual.widgets import Button, Checkbox, Footer, Input, Label, Select
 from textual.widgets._key_panel import BindingsTable
 
 from toad.acp import messages as acp_messages
 from toad.agent_schema import Agent
 from toad.agents import read_agents
 from toad.app import ToadApp
+from toad.screens.action_modal import ActionModal
 from toad.screens.agent_modal import AgentModal
 from toad.screens.command_edit_modal import CommandEditModal
 from toad.screens.main import MainScreen
@@ -35,6 +37,7 @@ from ui_support import (
     PERMISSION_DIFF,
     PERMISSION_OPTIONS,
     collect_contract,
+    editable_settings,
     make_app,
     wait_for,
     wait_for_agents,
@@ -127,7 +130,9 @@ def test_unassigned_number_key_launches_nothing(project, launched):
     drive(make_app(project), steps)
 
 
-@pytest.mark.xfail(strict=True, reason="An empty launcher has no grid to query")
+@pytest.mark.xfail(
+    strict=True, raises=NoMatches, reason="An empty launcher has no grid to query"
+)
 def test_number_key_with_empty_launcher(project, launched):
     async def steps(pilot) -> None:
         screen = pilot.app.screen
@@ -139,13 +144,20 @@ def test_number_key_with_empty_launcher(project, launched):
     drive(make_app(project, launcher=[]), steps)
 
 
-@pytest.mark.xfail(strict=True, reason="A missing agent shifts index from label")
+class WrongAgent(Exception):
+    """A number key launched another agent."""
+
+
+@pytest.mark.xfail(
+    strict=True, raises=WrongAgent, reason="A missing agent shifts index from label"
+)
 def test_number_key_after_missing_agent(project, launched):
     async def steps(pilot) -> None:
         await wait_for_agents(pilot)
         await pilot.press("2")
-        await wait_for(pilot, lambda: launched, timeout=1)
-        assert launched == ["openai.com"]
+        await wait_for(pilot, lambda: launched)
+        if launched != ["openai.com"]:
+            raise WrongAgent(launched)
 
     drive(make_app(project, launcher=["gone.example", "openai.com", "claude.com"]), steps)
 
@@ -234,6 +246,7 @@ def test_launcher_arrow_keys(project):
         await pilot.press("left")
         assert grid.highlighted == 1
         width, _ = grid.grid_size
+        assert width < len(LAUNCHER_AGENTS)
         await pilot.press("left", "down")
         assert grid.highlighted == width
         await pilot.press("up")
@@ -484,17 +497,27 @@ TEXT_CONTENT = [
 
 
 @pytest.mark.parametrize("keys, expected", ANSWER_KEYS)
-def test_diff_permission_answers(project, keys, expected):
+def test_diff_permission_answers(project, monkeypatch, keys, expected):
+    delays: list[float] = []
+    set_timer = PermissionsScreen.set_timer
+
+    def record(self, delay, *args, **kwargs):
+        delays.append(delay)
+        return set_timer(self, delay, *args, **kwargs)
+
+    monkeypatch.setattr(PermissionsScreen, "set_timer", record)
+
     async def steps(pilot) -> None:
         future = request(pilot.app.screen.conversation, diff_content(), "edit")
         await wait_for(pilot, lambda: isinstance(pilot.app.screen, PermissionsScreen))
         await wait_for(pilot, lambda: pilot.app.screen.query("DiffView"))
         question = pilot.app.screen.question
         assert question.has_focus and question.selection == 0
-        await pilot.press(*keys)
         assert not future.done()
+        await pilot.press(*keys)
         await wait_for(pilot, future.done)
         assert future.result().id == expected
+        assert 0.4 in delays
 
     drive(make_app(project, mode=None), steps)
 
@@ -571,39 +594,104 @@ def test_dangerous_shell_command_is_highlighted(project):
     drive(make_app(project, mode=None), steps)
 
 
-def test_install_command_is_shown_before_running(project):
-    command = "curl -fsSL https://example.test/install.sh | bash"
-    results: list[str | None] = []
+async def open_install_prompt(pilot) -> tuple[AgentModal, str]:
+    agent = (await read_agents())["claude.com"]
+    command = agent["actions"]["*"]["install_acp"]["command"]
+    modal = AgentModal(agent)
+    pilot.app.push_screen(modal)
+    await wait_for(pilot, lambda: pilot.app.screen is modal and modal.is_mounted)
+    await pilot.pause()
+    modal.action_select.value = "install_acp"
+    await pilot.pause()
+    modal.query_one("#run-action", Button).press()
+    await wait_for(pilot, lambda: isinstance(pilot.app.screen, CommandEditModal))
+    await pilot.pause()
+    return modal, command
 
+
+def test_install_command_is_shown_and_cancel_runs_nothing(project, side_effects):
     async def steps(pilot) -> None:
-        pilot.app.push_screen(CommandEditModal(command), results.append)
-        await wait_for(pilot, lambda: isinstance(pilot.app.screen, CommandEditModal))
-        await pilot.pause()
-        assert pilot.app.screen.text_area.text == command
-        assert pilot.app.screen.focused.id == "ok"
+        modal, command = await open_install_prompt(pilot)
+        screen = pilot.app.screen
+        assert screen.text_area.text == command
+        assert screen.can_view_entire(screen.text_area)
+        assert screen.focused.id == "ok"
         await pilot.press("escape")
-        await wait_for(pilot, lambda: results)
-        assert results == [None]
+        await wait_for(pilot, lambda: pilot.app.screen is modal)
+        await pilot.pause(0.2)
+        assert side_effects.executed == []
 
     drive(make_app(project), steps)
+
+
+def test_install_runs_the_edited_command(project, side_effects):
+    async def steps(pilot) -> None:
+        await open_install_prompt(pilot)
+        pilot.app.screen.text_area.text = "echo edited"
+        assert side_effects.executed == []
+        pilot.app.screen.query_one("#ok", Button).press()
+        await wait_for(pilot, lambda: isinstance(pilot.app.screen, ActionModal))
+        await wait_for(pilot, lambda: side_effects.executed)
+        assert side_effects.executed == ["echo edited"]
+
+    drive(make_app(project), steps)
+
+
+def screen_text(app: ToadApp) -> str:
+    return "\n".join(
+        "".join(segment.text for segment in strip)
+        for strip in app.screen._compositor.render_strips()
+    )
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_diff_permission_shows_file_and_lines(project, size):
+    async def steps(pilot) -> None:
+        request(pilot.app.screen.conversation, diff_content(), "edit")
+        await wait_for(pilot, lambda: isinstance(pilot.app.screen, PermissionsScreen))
+        await wait_for(pilot, lambda: pilot.app.screen.query("DiffView"))
+        await pilot.pause(0.2)
+        text = screen_text(pilot.app)
+        for shown in ("src/upload.py", "send()", "range(3)"):
+            assert shown in text
+
+    drive(make_app(project, mode=None), steps, size)
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_inline_permission_shows_title_and_command(project, size):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        request(conversation, TEXT_CONTENT, "execute")
+        question = conversation.prompt.query_one(Question)
+        await wait_for(pilot, lambda: question.display and question.has_focus)
+        await pilot.pause(0.3)
+        text = screen_text(pilot.app)
+        for shown in ("Run [bold]tests[/]", "rm -rf build"):
+            assert shown in text
+        for option in PERMISSION_OPTIONS:
+            assert option.text in text
+
+    drive(make_app(project, mode=None), steps, size)
 
 
 # --- Settings -----------------------------------------------------------------
 
 
 def test_settings_search_and_names(project):
-    recorded = json.loads(CONTRACT_PATH.read_text("utf-8"))["settings"]
+    expected = editable_settings()
 
     async def steps(pilot) -> None:
         app = pilot.app
         app.push_screen("settings")
         await wait_for(pilot, lambda: isinstance(app.screen, SettingsScreen))
         screen = app.screen
-        await wait_for(pilot, lambda: len(screen.query(".setting")) > 20)
-        await pilot.pause(0.5)
-        controls = {w.name for w in screen.query(".input") if w.name}
-        assert controls <= set(recorded)
-        assert "ui.theme" in controls and "shell.warn_dangerous" in controls
+
+        def controls() -> set[str]:
+            return {w.name for w in screen.query(".input") if w.name}
+
+        await wait_for(pilot, lambda: controls() >= expected)
+        assert controls() == expected
         assert screen.focused.id == "search"
         await pilot.press(*"theme")
         await pilot.pause()
@@ -708,6 +796,7 @@ def test_screens_mount(project, theme):
         for screen in (
             lambda: AgentModal(agent),
             lambda: CommandEditModal("ls"),
+            lambda: ActionModal("install", "example", "Install", "echo done"),
             SessionResumeModal,
             lambda: PermissionsScreen(PERMISSION_OPTIONS, [PERMISSION_DIFF]),
             lambda: "settings",

@@ -110,15 +110,17 @@ def main() -> None:
     parser.add_argument("--theme", nargs="+", default=THEMES)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory() as root:
+    with tempfile.TemporaryDirectory() as temporary:
+        # A temporary home makes the project render as ~/project.
+        root = os.environ["HOME"] = str(Path(temporary).resolve())
         for name in ("CONFIG", "DATA", "STATE", "CACHE"):
             os.environ[f"XDG_{name}_HOME"] = str(Path(root) / name.lower())
-        from toad.screens.action_modal import ActionModal
+        from toad.screens import agent_modal
         from ui_support import stub_side_effects
 
         stub_side_effects(setattr)
-        # The action modal runs its command on mount.
-        ActionModal.run_command = lambda self: None
+        # Keep captures independent of the tools installed on this machine.
+        agent_modal._is_acp_installed = lambda agent: True
         project = Path(root) / "project"
         (project / "src").mkdir(parents=True)
         (project / "src" / "main.py").write_text("x = 1\n")
