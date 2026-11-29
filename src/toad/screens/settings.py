@@ -21,6 +21,13 @@ class SettingsInput(Input):
     pass
 
 
+class SettingsCheckbox(Checkbox):
+    """A checkbox that stays visible on any surface, and shows its value as text."""
+
+    def render(self) -> Content:
+        return Content("[✓]" if self.value else "[ ]")
+
+
 class SettingsScreen(ToadModal):
     BINDINGS = [
         ("escape", "dismiss", "Dismiss settings"),
@@ -60,7 +67,11 @@ class SettingsScreen(ToadModal):
 
                 else:
                     with containers.VerticalGroup(
-                        classes="setting",
+                        classes=(
+                            "setting -boolean"
+                            if setting.type == "boolean"
+                            else "setting"
+                        ),
                         name=f"{group_title.lower()} {setting.title.lower()}",
                     ):
                         value = settings.get(setting.key, object, expand=False)
@@ -85,14 +96,25 @@ class SettingsScreen(ToadModal):
                             if setting.help:
                                 help = Content.assemble(
                                     Content.from_markup(setting.help),
-                                    (f"\ndefault: {default!r}", "$text-secondary"),
+                                    (f"\ndefault: {default!r}", "$ui-muted"),
                                 )
                             else:
                                 help = Content.styled(
-                                    f"default: {default!r}", "$text-secondary"
+                                    f"default: {default!r}", "$ui-muted"
                                 )
 
-                        yield Static(setting.title, classes="title")
+                        if setting.type == "boolean":
+                            with containers.HorizontalGroup(classes="boolean"):
+                                with self.prevent(Checkbox.Changed):
+                                    yield SettingsCheckbox(
+                                        value=bool(value),
+                                        classes="input",
+                                        name=setting.key,
+                                        compact=True,
+                                    )
+                                yield Static(setting.title, classes="title")
+                        else:
+                            yield Static(setting.title, classes="title")
                         if help:
                             yield Static(help, classes="help")
                         if setting.type == "string":
@@ -105,13 +127,6 @@ class SettingsScreen(ToadModal):
                             yield TextArea(
                                 str(value), classes="input", name=setting.key
                             )
-                        elif setting.type == "boolean":
-                            with self.prevent(Checkbox.Changed):
-                                yield Checkbox(
-                                    value=bool(value),
-                                    classes="input",
-                                    name=setting.key,
-                                )
                         elif setting.type == "integer":
                             try:
                                 integer_value = int(value)

@@ -2,31 +2,41 @@ from textual.app import ComposeResult
 from textual import getters
 from textual import containers
 from textual import widgets
+from textual.content import Content
 from textual.reactive import reactive
 from textual.timer import Timer
 
 
 from toad.widgets.condensed_path import CondensedPath
 from toad.widgets.throbber import ThrobberVisual
-from toad.session_tracker import SessionDetails
+from toad.session_tracker import SessionDetails, SessionState
 
 
 class BusyIndicator(widgets.Static):
     def render(self) -> ThrobberVisual:
-        return ThrobberVisual("▔")
+        return ThrobberVisual("━")
 
     def on_mount(self) -> None:
         self.auto_refresh = 1 / 4
 
 
-class SessionSummary(containers.VerticalGroup):
+STATE_LABELS: dict[SessionState, tuple[str, str]] = {
+    "notready": ("○", "Not ready"),
+    "busy": ("●", "Working"),
+    "asking": ("?", "Needs input"),
+    "idle": ("✓", "Idle"),
+}
+"""Glyph and text for each session state."""
+
+
+class SessionSummary(containers.HorizontalGroup):
     session_details: reactive[SessionDetails | None] = reactive(
         None, always_update=True, recompose=True
     )
 
     title = getters.query_one(".title", widgets.Label)
     subtitle = getters.query_one(".subtitle", widgets.Label)
-    current = reactive(True, toggle_class="-current", init=False, recompose=True)
+    current = reactive(False, toggle_class="-current")
     blink = reactive(False, toggle_class="-blink")
 
     def __init__(
@@ -46,47 +56,33 @@ class SessionSummary(containers.VerticalGroup):
 
         self.blink_timer = self.set_interval(0.5, do_blink, pause=False)
 
-    def watch_current(self, current: bool) -> None:
-        if (session_details := self.session_details) is not None:
-            if current:
-                self.title.update(f"✱{session_details.title}")
-            else:
-                self.title.update(session_details.title)
-
     def compose(self) -> ComposeResult:
-        if (session_details := self.session_details) is not None:
-            self.remove_class(
-                "-state-notready",
-                "-state-busy",
-                "-state-asking",
-                "-state-idle",
-                update=False,
-            )
-            self.add_class(f"-state-{session_details.state}")
+        if (session_details := self.session_details) is None:
+            return
+        self.remove_class(
+            "-state-notready",
+            "-state-busy",
+            "-state-asking",
+            "-state-idle",
+            update=False,
+        )
+        self.add_class(f"-state-{session_details.state}")
+        glyph, state_label = STATE_LABELS[session_details.state]
 
+        yield widgets.Label(glyph, classes="icon")
         yield BusyIndicator()
-        # yield widgets.Rule(line_style="heavy")
-        with containers.HorizontalGroup():
-            yield widgets.Label("❯", classes="icon")
-            with containers.VerticalGroup():
-                if session_details is not None:
-                    yield widgets.Label(
-                        (
-                            f"✱{session_details.title}"
-                            if self.current
-                            else session_details.title
-                        ),
-                        classes="title",
-                        markup=False,
-                    )
-                    yield widgets.Label(
-                        session_details.subtitle,
-                        classes="subtitle",
-                        markup=False,
-                    )
-                    with containers.HorizontalGroup():
-                        yield widgets.Label("📁 ")
-                        yield CondensedPath(session_details.path)
+        with containers.Grid(classes="details"):
+            yield widgets.Label(session_details.title, classes="title", markup=False)
+            yield widgets.Label(
+                session_details.subtitle, classes="subtitle", markup=False
+            )
+            path = CondensedPath(session_details.path)
+            # Set here because the default tooltip would be parsed as markup
+            path.tooltip = Content(session_details.path) or None
+            yield path
+        with containers.VerticalGroup(classes="status"):
+            yield widgets.Label(state_label, classes="state")
+            yield widgets.Label("Current", classes="current")
 
 
 if __name__ == "__main__":

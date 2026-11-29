@@ -1,7 +1,12 @@
 from datetime import datetime, timezone
 import json
+import os.path
+import re
+from typing import NamedTuple
 
-from textual import on
+from rich.cells import cell_len, set_cell_size
+from rich.text import Text
+from textual import events, on
 from textual.app import ComposeResult
 from textual import getters
 from textual import widgets
@@ -10,11 +15,43 @@ from textual import containers
 from toad.db import DB, Session
 from toad.screens.base import ToadModal
 
-HELP = """\
-# Session Resume
+COLUMNS = ["Agent", "Session", "Created", "Last Used", "Path"]
+MAX_AGENT_WIDTH = 20
+MIN_FLEXIBLE_WIDTH = 12
+"""Minimum width of the Session and Path columns."""
+FULL_TIME_WIDTH = 48
+"""Minimum space for Session and Path when times are shown in full."""
 
-Pick a session to resume.
-"""
+
+class SessionRow(NamedTuple):
+    """Text for a session, before it is shortened to fit."""
+
+    agent: str
+    title: str
+    created_at: str
+    last_used: str
+    path: str
+
+
+def single_line(text: object) -> str:
+    """Replace line breaks and control characters, which would break up a table row."""
+    return re.sub(r"[\s\x00-\x1f\x7f-\x9f]+", " ", str(text)).strip()
+
+
+def shorten(text: str, width: int) -> str:
+    """Shorten text at the end to fit within a number of cells."""
+    if cell_len(text) <= width:
+        return text
+    return set_cell_size(text, width - 1).rstrip() + "…"
+
+
+def shorten_path(path: str, width: int) -> str:
+    """Shorten text at the start to fit, as the end of a path tells it apart."""
+    if cell_len(path) <= width:
+        return path
+    while cell_len(path) > width - 1:
+        path = path[1:]
+    return f"…{path}"
 
 
 class SessionResumeModal(ToadModal[Session]):
@@ -26,15 +63,19 @@ class SessionResumeModal(ToadModal[Session]):
 
     session_table = getters.query_one("#sessions", widgets.DataTable)
 
+    def __init__(self) -> None:
+        super().__init__()
+        self._rows: dict[str, SessionRow] = {}
+
     def compose(self) -> ComposeResult:
         with containers.VerticalGroup(id="container"):
-            yield widgets.Markdown(HELP)
+            yield widgets.Label("Resume a session", id="title")
             yield widgets.Static(
-                "⚠ Not all ACP agents currently support resume",
+                "Warning: not all ACP agents currently support resume",
                 classes="warning",
             )
-            with containers.Center(id="table-container"):
-                yield widgets.DataTable(id="sessions", cursor_type="row")
+            yield widgets.DataTable(id="sessions", cursor_type="row")
+            yield widgets.Static(id="session-detail", markup=False)
             with containers.HorizontalGroup(id="buttons"):
                 yield widgets.Button(
                     "Resume", id="resume", variant="primary", disabled=True
@@ -102,9 +143,25 @@ class SessionResumeModal(ToadModal[Session]):
 
         return local_dt.strftime("%c")
 
+    @classmethod
+    def compact_time_ago(cls, iso_timestamp: str) -> str:
+        """Like `friendly_time_ago`, in at most 10 cells."""
+        friendly = cls.friendly_time_ago(iso_timestamp)
+        if match := re.fullmatch(r"(\d+) (minute|hour)s? ago", friendly):
+            count, unit = match.groups()
+            return f"{count}{unit[0]} ago"
+        if friendly == "just now":
+            return friendly
+        past_dt = datetime.fromisoformat(iso_timestamp)
+        if past_dt.tzinfo is not None:
+            past_dt = past_dt.astimezone()
+        return past_dt.strftime("%Y-%m-%d")
+
     async def on_mount(self) -> None:
         table = self.session_table
-        table.add_columns("Agent", "Session", "Created", "Last Used", "Path")
+        for column in COLUMNS:
+            # Explicit widths, as `_fit_columns` shares out the available space
+            table.add_column(column, key=column, width=cell_len(column))
         db = DB()
         sessions = await db.session_get_recent()
         if sessions is None:
@@ -118,14 +175,69 @@ class SessionResumeModal(ToadModal[Session]):
                 except Exception:
                     pass
 
-            table.add_row(
-                session["agent"],
-                session["title"],
-                self.friendly_time_ago(session["created_at"]),
-                self.friendly_time_ago(session["last_used"]),
-                cwd,
-                key=str(session["id"]),
+            row_key = str(session["id"])
+            path = single_line(cwd or "")
+            home = os.path.expanduser("~")
+            if path == home or path.startswith(f"{home}/"):
+                path = f"~{path[len(home) :]}"
+            self._rows[row_key] = SessionRow(
+                single_line(session["agent"]),
+                single_line(session["title"]),
+                session["created_at"],
+                session["last_used"],
+                path,
             )
+            table.add_row(*[Text()] * len(COLUMNS), key=row_key)
+        self.call_after_refresh(self._fit_columns)
+
+    def on_resize(self, event: events.Resize) -> None:
+        self.call_after_refresh(self._fit_columns)
+
+    def _fit_columns(self) -> None:
+        """Share the width of the table between columns, and shorten text to fit."""
+        table = self.session_table
+        available = table.scrollable_content_region.width
+        if not self._rows or not available:
+            return
+        available -= 2 * table.cell_padding * len(COLUMNS)
+
+        rows = self._rows
+        agents = {key: shorten(row.agent, MAX_AGENT_WIDTH) for key, row in rows.items()}
+
+        for get_time in (self.friendly_time_ago, self.compact_time_ago):
+            created = {key: get_time(row.created_at) for key, row in rows.items()}
+            last_used = {key: get_time(row.last_used) for key, row in rows.items()}
+            fixed = {
+                name: max(cell_len(text) for text in [name, *cells.values()])
+                for name, cells in (
+                    ("Agent", agents),
+                    ("Created", created),
+                    ("Last Used", last_used),
+                )
+            }
+            flexible = available - sum(fixed.values())
+            if flexible >= FULL_TIME_WIDTH:
+                break
+
+        flexible = max(flexible, MIN_FLEXIBLE_WIDTH * 2)
+        path_width = max(cell_len(row.path) for row in rows.values())
+        path_width = max(MIN_FLEXIBLE_WIDTH, min(path_width, flexible // 2))
+        title_width = flexible - path_width
+        widths = {**fixed, "Session": title_width, "Path": path_width}
+        for column in table.ordered_columns:
+            column.width = widths[column.key.value or ""]
+
+        for key, row in rows.items():
+            cells = (
+                agents[key],
+                shorten(row.title, title_width),
+                created[key],
+                last_used[key],
+                shorten_path(row.path, path_width),
+            )
+            for name, text in zip(COLUMNS, cells):
+                # Text, because a string would be parsed as markup
+                table.update_cell(key, name, Text(text), update_width=True)
 
     async def dissmiss_with_session(self, row_key_value: str) -> Session | None:
         try:
@@ -149,8 +261,14 @@ class SessionResumeModal(ToadModal[Session]):
         self.dismiss()
 
     @on(widgets.DataTable.RowHighlighted)
-    def on_data_table_row_highlighted(self) -> None:
+    def on_data_table_row_highlighted(
+        self, event: widgets.DataTable.RowHighlighted
+    ) -> None:
         self.query_one("#resume").disabled = False
+        if event.row_key is not None and event.row_key.value is not None:
+            row = self._rows[event.row_key.value]
+            detail = "\n".join(filter(None, [row.title, row.path]))
+            self.query_one("#session-detail", widgets.Static).update(detail)
 
     @on(widgets.DataTable.RowSelected)
     async def on_data_table_row_selected(

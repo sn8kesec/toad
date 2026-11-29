@@ -1,5 +1,4 @@
-
-SettingsScreen {    
+SettingsScreen {
     overflow: hidden;
     background: $background 60%;
     align-horizontal: right;
@@ -9,76 +8,70 @@ SettingsScreen {
     }
 
     #contents {
-        width: 50%;
-        padding: 0 1;    
-        background: $ui-raised;                    
+        width: 60%;
+        padding: 0 1;
+        background: $ui-raised;
         & > VerticalScroll {
             overflow: hidden scroll;
+            scrollbar-background: $ui-raised;
+            scrollbar-background-hover: $ui-raised;
+            scrollbar-background-active: $ui-raised;
         }
     }
 
     #settings-container {
-        layout: stream;     
-    }
-
-    .hidden {
-        display: none;
-    }
-
-    .setting:last-child .input {        
-        margin: 1 0 0 0;        
-    }
-
-    .input {
-        margin: 1 0 1 0;        
-    }
-
-    TextArea {
-        height: 10;
+        layout: stream;
     }
 
     .search-container {
         dock: top;
         padding: 1 0;
     }
-    
-    .setting-group {
-        padding: 0;    
-        & > .setting-object:last-child {            
-            margin-bottom: 0;            
+
+    .setting-object {
+        margin: 0 0 1 0;
+    }
+
+    .heading {
+        margin: 0 1 1 0;
+        border-bottom: solid $ui-line;
+
+        .title {
+            text-style: bold;
         }
     }
 
-    .setting-object {        
-        border: round $ui-line;
+    .setting {
+        margin: 0 1 1 0;
+    }
+
+    .title, .help {
         padding: 0 1;
-        
-        &:focus-within {
-            border: round $ui-muted;         
-        }
-        .heading {
-            margin-bottom: 1;
-        }
-        margin-bottom: 1;
-                
-        &:last-child {
-            margin: 0 0 0 0;             
-        }
-        .heading .title {
-            color: $primary;
-            text-style: none;
-        }             
     }
 
-    .title {
-        margin: 0;        
-        padding: 0 0 0 1;
-        text-style: bold;
-    }
     .help {
-        color: $ui-muted;        
-        padding: 0 0 0 1;
+        color: $ui-muted;
     }
 
-}
+    .setting.-boolean .help {
+        padding: 0 1 0 5;
+    }
 
+    TextArea {
+        height: 10;
+    }
+
+    .boolean {
+        Checkbox {
+            margin: 0 0 0 1;
+        }
+        .title {
+            width: 1fr;
+        }
+        &:focus-within {
+            color: $block-cursor-foreground;
+            background: $block-cursor-background;
+            text-style: $block-cursor-text-style;
+        }
+    }
+}

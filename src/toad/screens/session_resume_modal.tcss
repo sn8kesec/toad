@@ -1,35 +1,43 @@
 SessionResumeModal {
     align: center middle;
-    .warning {
-        border: round $warning;
+
+    #container {
+        margin: 1 2;
         padding: 0 1;
-        color: $text-warning;
-        margin: 0 0 1 1;
-    }
-    #container {        
-        margin: 2 4 1 4;
-        padding: 0 1 0 0;
-        max-width: 100;
-        height: auto;
+        max-width: 140;
+        height: 27;
+        max-height: 100%;
+        background: $background;
         border: round $ui-line;
+    }
 
-        Markdown {
-            MarkdownH1 {
-                margin: 1 0;
-            }            
-        }
+    #title {
+        padding: 0 1;
+        text-style: bold;
+    }
 
-        #table-container {
-            height: auto;
-            padding: 0 0 0 1;
-            DataTable {
-                width: 1fr;
-                height: 12;
-            }
-        }
-        #buttons {
-            margin-top: 1;
-            align: right top;
-        }
+    .warning {
+        padding: 0 1;
+        margin: 0 0 1 0;
+        color: $text-warning;
+    }
+
+    DataTable {
+        width: 1fr;
+        height: 1fr;
+        overflow-x: auto;
+        scrollbar-gutter: stable;
+    }
+
+    # The full text of the highlighted session, which may be shortened in the table
+    #session-detail {
+        height: 4;
+        margin: 1 0 0 0;
+        padding: 0 1;
+        color: $ui-muted;
+    }
+
+    #buttons {
+        align: right top;
     }
 }

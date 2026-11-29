@@ -4,7 +4,6 @@ from textual.events import ScreenResume
 from textual import getters
 from textual.widget import Widget
 from textual import widgets
-from textual import containers
 from textual import on
 
 
@@ -15,7 +14,14 @@ from toad.widgets.session_grid_select import SessionGridSelect
 from toad.widgets.session_summary import SessionSummary
 
 
-INSTRUCTIONS_NO_SESSIONS = "Your sessions will be shown here."
+INSTRUCTIONS_NO_SESSIONS = """\
+No sessions yet. Start one from Home:
+
+[b]space[/b]      Launch the highlighted agent
+[b]1-9 a-f[/b]    Launch one of your agents
+[b]ctrl+r[/b]     Resume a previous session
+
+Press [b]esc[/b] to go back."""
 
 
 class SessionsScreen(ToadModal[str]):
@@ -26,8 +32,7 @@ class SessionsScreen(ToadModal[str]):
     session_grid_select = getters.query_one(SessionGridSelect)
 
     def compose(self) -> ComposeResult:
-        with containers.Center(id="title-container"):
-            yield widgets.Label("Sessions")
+        yield widgets.Label("Sessions", id="title")
         yield widgets.Static(INSTRUCTIONS_NO_SESSIONS, classes="instructions")
         yield SessionGridSelect(self.app.session_tracker)
         yield widgets.Footer()
@@ -42,6 +47,9 @@ class SessionsScreen(ToadModal[str]):
             instructions.display = not self.session_grid_select.children
         if current_mode is not None:
             self.session_grid_select.update_current(current_mode)
+        # An empty grid is hidden, which AUTO_FOCUS skips before the styles update
+        if self.session_grid_select.children:
+            self.call_after_refresh(self.session_grid_select.focus)
 
     def _on_screen_suspend(self) -> None:
         current_mode = self.app.screen_stack[0].id
