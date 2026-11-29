@@ -130,8 +130,12 @@ def test_unassigned_number_key_launches_nothing(project, launched):
     drive(make_app(project), steps)
 
 
+class MissingGrid(Exception):
+    """A number key looked for a launcher grid that does not exist."""
+
+
 @pytest.mark.xfail(
-    strict=True, raises=NoMatches, reason="An empty launcher has no grid to query"
+    strict=True, raises=MissingGrid, reason="An empty launcher has no grid to query"
 )
 def test_number_key_with_empty_launcher(project, launched):
     async def steps(pilot) -> None:
@@ -141,7 +145,12 @@ def test_number_key_with_empty_launcher(project, launched):
         await pilot.pause(0.2)
         assert launched == []
 
-    drive(make_app(project, launcher=[]), steps)
+    try:
+        drive(make_app(project, launcher=[]), steps)
+    except NoMatches as error:
+        if "#launcher-grid-select" not in str(error):
+            raise
+        raise MissingGrid from error
 
 
 class WrongAgent(Exception):
@@ -652,7 +661,7 @@ def test_diff_permission_shows_file_and_lines(project, size):
         await wait_for(pilot, lambda: pilot.app.screen.query("DiffView"))
         await pilot.pause(0.2)
         text = screen_text(pilot.app)
-        for shown in ("src/upload.py", "send()", "range(3)"):
+        for shown in ("src/upload.py", "send_once()", "send_again()"):
             assert shown in text
 
     drive(make_app(project, mode=None), steps, size)

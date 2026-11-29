@@ -42,8 +42,8 @@ PERMISSION_OPTIONS = [
 PERMISSION_DIFF = (
     "src/upload.py",
     "src/upload.py",
-    "def upload():\n    send()\n",
-    "def upload():\n    for attempt in range(3):\n        send()\n",
+    "def upload():\n    send_once()\n",
+    "def upload():\n    for attempt in range(3):\n        send_again()\n",
 )
 
 
