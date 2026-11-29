@@ -2,10 +2,9 @@ from datetime import datetime, timezone
 import json
 import os.path
 import re
-import unicodedata
 from typing import NamedTuple
 
-from rich.cells import cell_len, set_cell_size
+from rich.cells import cell_len, set_cell_size, split_graphemes
 from rich.text import Text
 from textual import events, on
 from textual.app import ComposeResult
@@ -49,22 +48,21 @@ def shorten_path(path: str, width: int) -> str:
         return path
     available = width - 1
     start = len(path)
-    while start and (available := available - cell_len(path[start - 1])) >= 0:
-        start -= 1
-    # Don't start with part of a character
-    while start < len(path) and (
-        unicodedata.combining(path[start]) or path[start] in "\u200d\ufe0e\ufe0f"
-    ):
-        start += 1
+    # Whole graphemes, as an emoji may be several characters
+    for grapheme_start, _, grapheme_width in reversed(split_graphemes(path)[0]):
+        available -= grapheme_width
+        if available < 0:
+            break
+        start = grapheme_start
     return f"…{path[start:]}"
 
 
-def shorten_middle(text: str, width: int) -> str:
-    """Shorten text in the middle to fit, keeping both ends."""
-    if cell_len(text) <= width:
-        return text
-    end = shorten_path(text, width // 2)
-    return set_cell_size(text, width - cell_len(end)).rstrip() + end
+class SessionDetail(containers.VerticalScroll):
+    """The full title and path of the highlighted session."""
+
+    def allow_focus(self) -> bool:
+        """Focus only if it can be scrolled."""
+        return self.show_vertical_scrollbar
 
 
 class SessionResumeModal(ToadModal[Session]):
@@ -79,7 +77,6 @@ class SessionResumeModal(ToadModal[Session]):
     def __init__(self) -> None:
         super().__init__()
         self._rows: dict[str, SessionRow] = {}
-        self._highlighted: str | None = None
 
     def compose(self) -> ComposeResult:
         with containers.VerticalGroup(id="container"):
@@ -89,7 +86,7 @@ class SessionResumeModal(ToadModal[Session]):
                 classes="warning",
             )
             yield widgets.DataTable(id="sessions", cursor_type="row")
-            with containers.VerticalGroup(id="session-detail"):
+            with SessionDetail(id="session-detail"):
                 yield widgets.Static(id="session-title", markup=False)
                 yield widgets.Static(id="session-path", markup=False)
             with containers.HorizontalGroup(id="buttons"):
@@ -211,9 +208,11 @@ class SessionResumeModal(ToadModal[Session]):
 
     def _fit_columns(self) -> None:
         """Share the width of the table between columns, and shorten text to fit."""
+        if not self.is_mounted:
+            return
         table = self.session_table
         available = table.scrollable_content_region.width
-        if not self._rows or not available or not self.is_mounted:
+        if not self._rows or not available:
             return
         available -= 2 * table.cell_padding * len(COLUMNS)
 
@@ -260,22 +259,6 @@ class SessionResumeModal(ToadModal[Session]):
             for name, text in zip(COLUMNS, cells):
                 # Text, because a string would be parsed as markup
                 table.update_cell(key, name, Text(text), update_width=True)
-        self._update_detail()
-
-    def _update_detail(self) -> None:
-        """Show the title and path of the highlighted session."""
-        if self._highlighted is None:
-            return
-        row = self._rows[self._highlighted]
-        # Text fills up to this many lines, plus one as words may not fill a line
-        lines = 2 if self.size.height >= 24 else 1
-        self.query_one("#session-detail").styles.height = (lines + 1) * 2
-        for selector, text in (
-            ("#session-title", row.title),
-            ("#session-path", row.path),
-        ):
-            static = self.query_one(selector, widgets.Static)
-            static.update(shorten_middle(text, max(2, static.size.width * lines)))
 
     async def dissmiss_with_session(self, row_key_value: str) -> Session | None:
         try:
@@ -304,8 +287,10 @@ class SessionResumeModal(ToadModal[Session]):
     ) -> None:
         self.query_one("#resume").disabled = False
         if event.row_key is not None and event.row_key.value is not None:
-            self._highlighted = event.row_key.value
-            self._update_detail()
+            row = self._rows[event.row_key.value]
+            self.query_one("#session-title", widgets.Static).update(row.title)
+            self.query_one("#session-path", widgets.Static).update(row.path)
+            self.query_one(SessionDetail).scroll_home(animate=False)
 
     @on(widgets.DataTable.RowSelected)
     async def on_data_table_row_selected(

@@ -13,7 +13,6 @@ from toad.db import DB
 from toad.screens.session_resume_modal import (
     SessionResumeModal,
     shorten,
-    shorten_middle,
     shorten_path,
 )
 from toad.single_line import single_line
@@ -392,20 +391,16 @@ def test_shortened_sessions_resume_the_right_one(project, resumed, size, how):
         else:
             await pilot.press("down")
             await pilot.pause()
-            # The highlighted session is shown below the table
-            for selector, text in (
-                ("#session-title", LONG_TITLE + "1"),
-                ("#session-path", f"/1{LONG_PATH}"),
-            ):
-                detail = modal.query_one(selector, Static)
-                shown = " ".join(
-                    "".join(segment.text for segment in strip)
-                    for strip in detail.render_lines(detail.size.region)
-                )
-                joined = "".join(shown.split())
-                # Both ends are on screen, so sessions can be told apart
-                assert joined.startswith("".join(text.split())[:20])
-                assert joined.endswith("".join(text.split())[-20:])
+            # All of the highlighted session can be read below the table
+            detail = modal.query_one("#session-detail")
+            shown = ""
+            for y in range(detail.max_scroll_y + 1):
+                detail.scroll_to(y=y, animate=False, immediate=True)
+                await pilot.pause()
+                shown += screen_text(pilot.app)
+            for line in (LONG_TITLE + "1", f"/1{LONG_PATH}"):
+                for part in line.replace("/", " ").split():
+                    assert part in shown
             if how == "enter":
                 await pilot.press("enter")
             else:
@@ -475,7 +470,7 @@ def test_shorten():
     assert shorten("abc", 3) == "abc"
     assert shorten("abcd", 3) == "ab…"
     assert shorten_path("/a/b/c", 4) == "…b/c"
-    assert single_line(" a\n\tb\x1b c ") == "a b c"
+    assert single_line("a\n\tb\x1bc  d") == "a b c  d"
     for width in range(1, 12):
         assert cell_len(shorten("漢字漢字漢字", width)) <= width
         assert cell_len(shorten_path("漢字漢字漢字", width)) <= width
@@ -498,15 +493,37 @@ def test_compact_time(monkeypatch, friendly, compact):
     assert SessionResumeModal.compact_time_ago("2024-01-28T10:30:00") == compact
 
 
-def test_shorten_keeps_ends_and_is_fast():
+def test_shorten_path_keeps_graphemes_and_is_fast():
+    family = "👨‍👩‍👧‍👦"
     assert shorten_path("abcdef", 0) == "…"
     assert shorten_path("e\u0301" * 5, 3) == "…e\u0301e\u0301"
-    text = "start " + "漢" * 20_000 + " end"
+    assert shorten_path(f"abc{family}", 3) == f"…{family}"
+    assert shorten_path(f"abc{family}", 2) == "…"
     started = process_time()
-    shortened = shorten_middle(text, 40)
+    assert cell_len(shorten_path("漢" * 20_000, 40)) <= 40
     assert process_time() - started < 1
-    assert cell_len(shortened) <= 40
-    assert shortened.startswith("start") and shortened.endswith("end")
+
+
+def test_resume_detail_shows_the_middle_of_long_text(project):
+    """Sessions that differ only in the middle can be told apart."""
+
+    async def steps(pilot) -> None:
+        title = "start " * 90 + "TICKET-9 " + "end " * 60
+        modal, _ = await open_resume(pilot, [(title, LONG_PATH)])
+        detail = modal.query_one("#session-detail")
+        assert detail.max_scroll_y > 0
+        assert "TICKET-9" not in screen_text(pilot.app)
+        # Tab reaches the text when it can be scrolled
+        await pilot.press("tab")
+        await wait_for(pilot, lambda: detail.has_focus)
+        for _ in range(detail.max_scroll_y):
+            await pilot.press("down")
+            await pilot.pause(0.1)
+            if "TICKET-9" in screen_text(pilot.app):
+                break
+        assert "TICKET-9" in screen_text(pilot.app)
+
+    drive(make_app(project), steps, (80, 24))
 
 
 def test_session_rows_have_no_control_characters(project):

@@ -2,7 +2,7 @@ import re
 
 
 def single_line(text: object) -> str:
-    """Replace line breaks and control characters with spaces.
+    """Replace line breaks and control characters with a space.
 
     Text from an agent could otherwise break up a row, or reach the terminal as an
     escape sequence.
@@ -13,4 +13,4 @@ def single_line(text: object) -> str:
     Returns:
         Text on a single line.
     """
-    return re.sub(r"[\s\x00-\x1f\x7f-\x9f]+", " ", str(text)).strip()
+    return re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+", " ", str(text))

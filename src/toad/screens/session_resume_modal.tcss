@@ -29,14 +29,15 @@ SessionResumeModal {
         scrollbar-gutter: stable;
     }
 
-    # More of the highlighted session, which may be shortened in the table
+    # All of the highlighted session, which may be shortened in the table
     #session-detail {
-        height: 6;
+        height: 4;
         margin: 1 0 0 0;
         padding: 0 1;
         color: $ui-muted;
-        Static {
-            max-height: 3;
+        border-left: outer transparent;
+        &:focus {
+            border-left: outer $ui-focus;
         }
     }
 
