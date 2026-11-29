@@ -575,6 +575,96 @@ def test_key_hints(project):
     drive(make_app(project, mode=None), steps)
 
 
+async def type_text(pilot, text: str) -> None:
+    for character in text:
+        await pilot.press("space" if character == " " else character)
+    await pilot.pause()
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "open the config and fix the port",
+        "python tests are failing",
+        "git history looks wrong",
+        "rm the old tests and rewrite them",
+        "$HOME is wrong",
+    ],
+)
+def test_sentence_stays_a_prompt(project, sentence):
+    """A first word that is also a command does not start shell mode."""
+
+    async def steps(pilot) -> None:
+        prompt = pilot.app.screen.conversation.prompt
+        await wait_for(pilot, lambda: prompt.has_focus_within)
+        await type_text(pilot, sentence)
+        assert prompt.text == sentence
+        assert not prompt.shell_mode
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_exclamation_mark_starts_shell_mode(project):
+    async def steps(pilot) -> None:
+        prompt = pilot.app.screen.conversation.prompt
+        await wait_for(pilot, lambda: prompt.has_focus_within)
+        await type_text(pilot, "!ls")
+        assert prompt.shell_mode
+        assert prompt.text == "ls"
+        # Only at the first column
+        prompt.shell_mode = False
+        prompt.prompt_text_area.clear()
+        await type_text(pilot, "wow!")
+        assert not prompt.shell_mode
+        assert prompt.text == "wow!"
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_enter_runs_what_is_typed_in_shell_mode(project):
+    """Enter does not accept a suggestion; right and tab do."""
+    from toad.messages import UserInputSubmitted
+
+    async def steps(pilot) -> None:
+        prompt = pilot.app.screen.conversation.prompt
+        text_area = prompt.prompt_text_area
+        await wait_for(pilot, lambda: prompt.has_focus_within)
+        submitted: list[tuple[str, bool]] = []
+        post_message = text_area.post_message
+
+        def record(message) -> bool:
+            if isinstance(message, UserInputSubmitted):
+                submitted.append((message.body, message.shell))
+                return True
+            return post_message(message)
+
+        text_area.post_message = record
+        text_area.agent_ready = True
+
+        await type_text(pilot, "!git")
+        text_area.suggestion = " status"
+        await pilot.press("right")
+        await pilot.pause()
+        assert prompt.text == "git status"
+
+        text_area.clear()
+        await type_text(pilot, "git")
+        text_area.suggestion = " log"
+        await pilot.press("tab")
+        await pilot.pause()
+        assert prompt.text == "git log"
+
+        text_area.clear()
+        await type_text(pilot, "git")
+        text_area.suggestion = " push"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert submitted == [("git", True)]
+        assert prompt.text == ""
+
+    drive(make_app(project, mode=None), steps)
+
+
 def test_footer_fits_at_80_columns(project):
     async def steps(pilot) -> None:
         screen = pilot.app.screen
