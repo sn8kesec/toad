@@ -576,7 +576,8 @@ class Prompt(containers.VerticalGroup):
         elif ask.review is not None:
             ask.review(ask)
         else:
-            self.question.focus()
+            # At once, so the focus cannot arrive after the request has changed
+            self.screen.set_focus(self.question)
 
     @on(events.Click, "Question")
     def on_question_click(self) -> None:

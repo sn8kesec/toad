@@ -470,8 +470,14 @@ def test_request_during_a_cancel_is_cancelled(project):
         future = request(conversation, TEXT_CONTENT, "execute")
         await wait_for(pilot, future.done)
         assert future.result() is None and conversation.prompt.request is None
-        # The next turn asks as usual
+        # So is one that arrives after the cancelled turn has ended
         await conversation.agent_turn_over("cancelled")
+        future = request(conversation, TEXT_CONTENT, "execute")
+        await wait_for(pilot, future.done)
+        assert future.result() is None
+        # The next turn asks as usual
+        conversation.send_prompt_to_agent("next")
+        await wait_for(pilot, lambda: not conversation._cancelling)
         future = request(conversation, TEXT_CONTENT, "execute")
         await wait_for(pilot, lambda: conversation.prompt.request is not None)
         assert not future.done()
@@ -526,13 +532,34 @@ def test_closing_a_session_settles_its_requests(project):
         first_mode = app.current_mode
         futures = [request(first, TEXT_CONTENT, "execute") for _ in range(2)]
         await wait_for(pilot, lambda: len(first.prompt.ask_queue) == 1)
-        first._open_permissions  # held by the conversation, not only the prompt
         await app.new_session_screen(app.get_main_screen)
         await wait_for(pilot, lambda: app.current_mode != first_mode)
         app.session_tracker.close_session(first_mode)
         await app.remove_mode(first_mode)
         await wait_for(pilot, lambda: all(future.done() for future in futures))
         assert [future.result() for future in futures] == [None, None]
+        assert app.terminal_title_flash == 0
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_session_keeps_asking_while_requests_are_queued(project):
+    async def steps(pilot) -> None:
+        app = pilot.app
+        conversation = app.screen.conversation
+        prompt = conversation.prompt
+        for _ in range(2):
+            request(conversation, TEXT_CONTENT, "execute")
+        await wait_for(pilot, lambda: len(prompt.ask_queue) == 1)
+        await focus_request(pilot, prompt.query_one(Question))
+        await pilot.press("a")
+        await wait_for(pilot, lambda: prompt.request is not None and not prompt.ask_queue)
+        await pilot.pause(0.2)
+        session = app.session_tracker.get_session(conversation.screen.id)
+        assert session.state == "asking"
+        await focus_request(pilot, prompt.query_one(Question))
+        await pilot.press("a")
+        await wait_for(pilot, lambda: session.state == "busy")
 
     drive(make_app(project, mode=None), steps)
 

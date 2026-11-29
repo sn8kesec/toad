@@ -738,6 +738,8 @@ class Conversation(containers.Vertical):
         for future in list(self._open_permissions):
             if not future.done():
                 future.set_result(None)
+                # The prompt, which would do this, is gone
+                self.app.terminal_alert(False)
         self._open_permissions.clear()
         if self._directory_watcher is not None:
             self._directory_watcher.stop()
@@ -836,12 +838,13 @@ class Conversation(containers.Vertical):
 
     @work
     async def send_prompt_to_agent(self, prompt: str) -> None:
+        # A new turn. Until now, a late request of a cancelled turn is cancelled.
+        self._cancelling = False
         if self.agent is not None:
             stop_reason: str | None = None
             self.busy_count += 1
             try:
                 self.turn = "agent"
-                self._cancelling = False
                 stop_reason = await self.agent.send_prompt(prompt)
             except jsonrpc.APIError as error:
                 from toad.widgets.markdown_note import MarkdownNote
@@ -867,7 +870,6 @@ class Conversation(containers.Vertical):
             stop_reason: The stop reason returned from the Agent, or `None`.
         """
         self.turn = "client"
-        self._cancelling = False
         # A request the agent left open cannot be answered after its turn
         self.prompt.cancel_requests()
         if self._agent_thought is not None and self._agent_thought.loading:
@@ -1222,7 +1224,12 @@ class Conversation(containers.Vertical):
             if not result_future.done():
                 result_future.set_result(answer)
             with suppress(NoMatches):
-                if self.prompt.is_attached and self.prompt.request is None:
+                prompt = self.prompt
+                if (
+                    prompt.is_attached
+                    and prompt.request is None
+                    and not prompt.ask_queue
+                ):
                     self.post_message(messages.SessionUpdate(state="busy"))
 
         if not options or self._cancelling or result_future.done():
