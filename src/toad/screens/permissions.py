@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Any, Callable
 
 from textual import work, on
 from textual.app import ComposeResult
@@ -109,7 +110,7 @@ class ToolScroll(containers.VerticalScroll):
     BINDING_GROUP_TITLE = "Changes window"
 
 
-class PermissionsScreen(ToadScreen[Answer]):
+class PermissionsScreen(ToadScreen[Answer | None]):
     BINDING_GROUP_TITLE = "Permissions"
     AUTO_FOCUS = "Question"
     CSS_PATH = "permissions.tcss"
@@ -119,6 +120,7 @@ class PermissionsScreen(ToadScreen[Answer]):
     ALLOW_GROUP = Binding.Group("Allow once/always", compact=True)
     REJECT_GROUP = Binding.Group("Reject once/always", compact=True)
     BINDINGS = [
+        Binding("escape", "later", "Decide later"),
         Binding("j", "next", "Next", group=NAVIGATION_GROUP),
         Binding("k", "previous", "Previous", group=NAVIGATION_GROUP),
         Binding(
@@ -171,6 +173,8 @@ class PermissionsScreen(ToadScreen[Answer]):
     navigator = getters.query_one("#navigator", OptionList)
     question = getters.query_one(PermissionsQuestion)
     index: var[int] = var(0)
+    ready: var[bool] = var(False, bindings=True)
+    """Have all the changes been shown? No answer is accepted before then."""
 
     def __init__(
         self,
@@ -179,6 +183,7 @@ class PermissionsScreen(ToadScreen[Answer]):
         agent_name: str = "The Agent",
         *,
         project_path: Path | None = None,
+        on_answer: Callable[[Answer], Any] | None = None,
         name: str | None = None,
         id: str | None = None,
         classes: str | None = None,
@@ -190,6 +195,8 @@ class PermissionsScreen(ToadScreen[Answer]):
             diffs: List of diffs to display, tuples of (PATH1, PATH2, SOURCE1, SOURCE2)
             agent_name: Name of the agent.
             project_path: Project directory, used to show relative paths.
+            on_answer: Called with the answer as soon as it is given, which may be
+                before the screen can close.
             name: Textual name attribute.
             id: Textual id attribute.
             classe: Textual classes.
@@ -199,6 +206,9 @@ class PermissionsScreen(ToadScreen[Answer]):
         self.diffs = diffs
         self.agent_name = agent_name
         self.project_path = project_path
+        self.on_answer = on_answer
+        self._close_requested = False
+        self._close_result: Answer | None = None
 
     def get_diff_type(self) -> str:
         app = self.app
@@ -229,7 +239,7 @@ class PermissionsScreen(ToadScreen[Answer]):
                 id="instructions",
             )
             with containers.Vertical(id="nav-container"):
-                yield PermissionsQuestion("", options=self.options)
+                yield PermissionsQuestion("", options=self.options, disabled=True)
                 yield ChangesOptionList(id="navigator")
             yield ToolScroll(id="tool-container")
 
@@ -238,8 +248,41 @@ class PermissionsScreen(ToadScreen[Answer]):
     def action_select_kind(self, kind: str | tuple[str]) -> None:
         self.question.action_select_kind(kind)
 
+    def action_later(self) -> None:
+        """Close without an answer. The request stays open."""
+        self.close(None)
+
+    def close(self, result: Answer | None) -> None:
+        """Close the screen now if it is the current screen, or when it next is.
+
+        Another screen may cover this one, or its session may be in the background.
+        Dismissing it then would close the wrong screen.
+        """
+        if not self._close_requested:
+            self._close_requested = True
+            self._close_result = result
+        if self.is_attached and self._is_top:
+            self.dismiss(self._close_result)
+
+    @property
+    def _is_top(self) -> bool:
+        """Is this the screen that a dismiss would close?"""
+        from textual.app import ScreenStackError
+
+        try:
+            return self.app.screen is self
+        except ScreenStackError:
+            return False
+
+    def _on_screen_resume(self, event) -> None:
+        super()._on_screen_resume(event)
+        if self._close_requested:
+            self.call_later(self.close, self._close_result)
+
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action == "select_kind":
+            if not self.ready:
+                return False
             kinds = {
                 answer.kind
                 for answer in self.question.options
@@ -264,17 +307,17 @@ class PermissionsScreen(ToadScreen[Answer]):
         self.navigator.highlighted = 0
 
         self._add_diffs()
-        self.question.focus()
 
     @work
     async def _add_diffs(self) -> None:
-        """Add any diffs given in the constructor."""
-        if self.diffs is None:
-            return
-        diffs = self.diffs[:]
+        """Add any diffs given in the constructor, then accept an answer."""
+        diffs = (self.diffs or [])[:]
         self.diffs = None
         for diff in diffs:
             await self.add_diff(*diff)
+        self.ready = True
+        self.question.disabled = False
+        self.question.focus()
 
     async def add_diff(
         self, path1: str, path2: str, before: str | None, after: str
@@ -304,10 +347,12 @@ class PermissionsScreen(ToadScreen[Answer]):
 
     @on(Question.Answer)
     def on_question_answer(self, event: Question.Answer) -> None:
-        def dismiss():
-            self.dismiss(event.answer)
-
-        self.set_timer(0.4, dismiss)
+        if not self.ready or self._close_requested:
+            return
+        # The answer counts from now, wherever the user goes next
+        if self.on_answer is not None:
+            self.on_answer(event.answer)
+        self.set_timer(0.4, lambda: self.close(event.answer))
 
     @on(Select.Changed, "#diff-select")
     def on_diff_select(self, event: Select.Changed) -> None:

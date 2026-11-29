@@ -72,12 +72,6 @@ App.-hide-info-bar #info-container {
 
 App.-compact-input {    
     Prompt {           
-        &.-mode-ask #prompt-container {
-            border: round $ui-line !important;
-            &:focus-within {
-                border: round $ui-focus !important;
-            }   
-        }
         #prompt-container {
             border: none;
             &:focus-within {

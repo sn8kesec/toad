@@ -597,7 +597,7 @@ def test_inline_permission_answers(project, keys, expected):
         conversation = pilot.app.screen.conversation
         future = request(conversation, TEXT_CONTENT, "execute")
         question = conversation.prompt.query_one(Question)
-        await wait_for(pilot, lambda: question.display and question.has_focus)
+        await focus_request(pilot, question)
         assert question.selection == 0
         await pilot.press(*keys)
         await pilot.pause()
@@ -612,16 +612,12 @@ def test_permission_click_highlights_without_submitting(project, content, kind):
     async def steps(pilot) -> None:
         conversation = pilot.app.screen.conversation
         future = request(conversation, content, kind)
-        await wait_for(
-            pilot,
-            lambda: (
-                isinstance(pilot.app.screen, PermissionsScreen)
-                if kind == "edit"
-                else conversation.prompt.query_one(Question).has_focus
-            ),
-        )
         if kind == "edit":
             await wait_for_diff(pilot)
+        else:
+            await wait_for(
+                pilot, lambda: conversation.prompt.query_one(Question).display
+            )
         question = pilot.app.screen.query(Question).last()
         await wait_for(pilot, lambda: len(question.query("Option")) == 4)
         await pilot.pause()
@@ -665,9 +661,30 @@ def test_dangerous_shell_command_is_highlighted(project):
     drive(make_app(project, mode=None), steps)
 
 
+async def focus_request(pilot, question) -> None:
+    """Move to a request. It shows without the keyboard, and shift+tab moves to it."""
+    await wait_for(pilot, lambda: question.display)
+    await pilot.pause()
+    assert not question.has_focus
+    await pilot.press("shift+tab")
+    await wait_for(pilot, lambda: question.has_focus)
+
+
 async def wait_for_diff(pilot) -> None:
-    """Wait for the permission screen to finish adding diffs."""
+    """Open the permission screen, and wait for it to accept an answer.
+
+    A request for changes shows without the keyboard, and shift+tab opens its screen.
+    """
+    prompt = pilot.app.screen.conversation.prompt
+    await wait_for(
+        pilot, lambda: prompt.request is not None and prompt.request.review is not None
+    )
+    await pilot.pause()
+    assert not isinstance(pilot.app.screen, PermissionsScreen)
+    assert prompt.prompt_text_area.has_focus
+    await pilot.press("shift+tab")
     await wait_for(pilot, lambda: isinstance(pilot.app.screen, PermissionsScreen))
+    await wait_for(pilot, lambda: pilot.app.screen.ready)
     await wait_for(pilot, lambda: pilot.app.screen.query("DiffView"))
     await wait_for(pilot, lambda: pilot.app.screen.navigator.option_count > 0)
 
@@ -734,7 +751,7 @@ def test_inline_permission_shows_title_and_command(project, size):
         conversation = pilot.app.screen.conversation
         request(conversation, TEXT_CONTENT, "execute")
         question = conversation.prompt.query_one(Question)
-        await wait_for(pilot, lambda: question.display and question.has_focus)
+        await focus_request(pilot, question)
         await pilot.pause(0.3)
         text = screen_text(pilot.app)
         for shown in ("Run [bold]tests[/]", "rm -rf build"):
@@ -959,19 +976,24 @@ def test_screens_use_shared_control_styles():
 def test_inline_approval_stands_out(project, compact):
     async def steps(pilot) -> None:
         conversation = pilot.app.screen.conversation
-        container = conversation.prompt.query_one("#prompt-container")
         request(conversation, TEXT_CONTENT, "execute")
         question = conversation.prompt.query_one(Question)
-        await wait_for(pilot, lambda: question.display and question.has_focus)
+        await wait_for(pilot, lambda: question.display)
+        await pilot.pause()
+        # A card of its own, marked as a request before and after it has the keyboard
+        assert question.styles.border_top[0] == "round"
+        assert "Approval request" in str(question.border_title)
+        assert "tab" in str(question.border_subtitle)
+        await focus_request(pilot, question)
         await pilot.pause()
         variables = pilot.app.get_css_variables()
-        edge, color = container.styles.border_top
+        edge, color = question.styles.border_top
         assert edge == "round"
         assert color in {
             Color.parse(variables["ui-focus"]),
             Color.parse(variables["ui-focus-alt"]),
         }
-        assert container.styles.margin.bottom == 1 or compact
+        assert "esc" in str(question.border_subtitle)
         # Nothing about the request is dimmed while it waits
         for widget in (question, *question.query("#contents *"), *question.query("Option")):
             assert widget.opacity == 1

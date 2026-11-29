@@ -391,7 +391,13 @@ class Agent(AgentBase):
         Returns:
             The response to the permission request.
         """
-        result_future: asyncio.Future[Answer] = asyncio.Future()
+        cancelled: protocol.RequestPermissionResponse = {
+            "outcome": {"outcome": "cancelled"}
+        }
+        if not options:
+            # There is nothing the user could select
+            return cancelled
+        result_future: asyncio.Future[Answer | None] = asyncio.Future()
         tool_call_id = toolCall["toolCallId"]
 
         permission_tool_call = toolCall.copy()
@@ -405,9 +411,11 @@ class Agent(AgentBase):
         tool_call = deepcopy(self.tool_calls[tool_call_id])
 
         message = messages.RequestPermission(options, tool_call, result_future)
-        self.post_message(message)
-        await result_future
-        ask_result = result_future.result()
+        if not self.post_message(message):
+            return cancelled
+        ask_result = await result_future
+        if ask_result is None:
+            return cancelled
 
         request_permission_outcome: protocol.OutcomeSelected = {
             "optionId": ask_result.id,

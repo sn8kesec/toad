@@ -256,6 +256,11 @@ async def permission_dropped(harness: Harness) -> bool:
     from toad.screens.permissions import PermissionsScreen
 
     future = harness.request_permission(diff=True)
+    prompt = harness.conversation.prompt
+    assert await harness.wait_for(lambda: prompt.request is not None), "no request"
+    await harness.pilot.pause(0.2)
+    # The screen opens only when the user asks for it
+    await harness.pilot.press("shift+tab")
     assert await harness.wait_for(
         lambda: isinstance(harness.app.screen, PermissionsScreen)
     ), "no permissions screen"
@@ -426,10 +431,11 @@ async def double_enter(harness: Harness) -> bool:
         lambda: prompt._ask is not None and len(prompt.ask_queue) == 2
     ), "the requests were not queued"
     await harness.pilot.pause(0.5)
-    await harness.pilot.press("enter", "enter")
+    # A request gets the keyboard only when the user moves to it
+    await harness.pilot.press("shift+tab", "enter", "enter")
     await harness.pilot.pause(1)
-    for _ in range(4):
-        await harness.pilot.press("enter")
+    for _ in range(2):
+        await harness.pilot.press("shift+tab", "enter")
         await harness.pilot.pause(0.6)
     answered = [future.done() for future in futures]
     for future in futures:

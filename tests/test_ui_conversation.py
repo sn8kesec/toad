@@ -25,6 +25,7 @@ from toad.widgets.tool_call import ToolCall, ToolCallHeader
 from toad.widgets.user_input import UserInput
 
 from test_ui_contract import SIZES, THEMES, TEXT_CONTENT, drive, request, screen_text
+from test_ui_contract import focus_request
 from test_ui_contract import project  # noqa: F401
 from ui_support import PERMISSION_OPTIONS, make_app, wait_for
 
@@ -479,37 +480,35 @@ def test_prompt_and_info_row_are_one_unit(project):
         info = prompt.query_one("#info-container")
         await pilot.pause()
         assert info.region.y == container.region.bottom
-        # An inline approval keeps its space
+        # A request is a card above the prompt, which stays where it was
         prompt.ask(Ask("Run the tests?", PERMISSION_OPTIONS))
-        await wait_for(pilot, lambda: prompt.query_one(Question).display)
+        question = prompt.query_one(Question)
+        await wait_for(pilot, lambda: question.display)
         await pilot.pause(0.1)
-        assert info.region.y == container.region.bottom + 1
+        assert info.region.y == container.region.bottom
+        assert question.region.bottom == container.region.y
+        assert prompt.query_one("#text-prompt").display
         pilot.app.terminal_alert(False)
 
     drive(make_app(project, mode=None), steps)
 
 
-ASK_MARGIN = [
-    ({}, (0, 0, 1, 0)),
-    ({"footer": False}, (0, 0, 1, 0)),
-    ({"info-bar": False}, (0, 0, 1, 0)),
-    ({"compact-input": True}, (0, 0, 0, 0)),
-    ({"compact-input": True, "footer": False}, (0, 0, 0, 0)),
-    ({"compact-input": True, "info-bar": False}, (0, 0, 0, 0)),
-]
-
-
-@pytest.mark.parametrize("ui, margin", ASK_MARGIN)
-def test_inline_approval_keeps_its_margin(project, ui, margin):
+@pytest.mark.parametrize(
+    "ui",
+    [{}, {"footer": False}, {"info-bar": False}, {"compact-input": True}],
+)
+def test_request_leaves_the_prompt_as_it_was(project, ui):
     async def steps(pilot) -> None:
         prompt = pilot.app.screen.conversation.prompt
         container = prompt.query_one("#prompt-container")
+        await pilot.pause()
+        margin, border = container.styles.margin, container.styles.border_top
         prompt.ask(Ask("Run?", PERMISSION_OPTIONS, partial(Static, "rm -rf build")))
         await wait_for(pilot, lambda: prompt.query_one(Question).display)
         await pilot.pause(0.1)
-        assert container.styles.margin == Spacing(*margin)
-        assert container.styles.border_top[0] == "round"
-        assert container.styles.background.a < 1
+        assert container.styles.margin == margin
+        assert container.styles.border_top == border
+        assert prompt.prompt_text_area.has_focus
         pilot.app.terminal_alert(False)
 
     drive(make_app(project, mode=None, ui=ui), steps)
@@ -840,7 +839,7 @@ def test_request_shows_command_in_full(project):
         conversation = pilot.app.screen.conversation
         request(conversation, TEXT_CONTENT, "execute")
         question = conversation.prompt.query_one(Question)
-        await wait_for(pilot, lambda: question.display and question.has_focus)
+        await focus_request(pilot, question)
         await pilot.pause(0.2)
         assert question.region.x < 10
         assert question.region.width > 70
@@ -849,7 +848,9 @@ def test_request_shows_command_in_full(project):
 
 
 @pytest.mark.parametrize("size", [(99, 30), (80, 24)])
-def test_request_closes_open_sidebar_overlay(project, size):
+def test_request_waits_behind_open_sidebar_overlay(project, size):
+    """A request does not take the keyboard from the sidebar either."""
+
     async def steps(pilot) -> None:
         screen = pilot.app.screen
         conversation = screen.conversation
@@ -857,9 +858,14 @@ def test_request_closes_open_sidebar_overlay(project, size):
         await wait_for(pilot, lambda: conversation.prompt.has_focus_within)
         await pilot.press("ctrl+b")
         await wait_for(pilot, lambda: side_bar.region.x == 0)
-        request(conversation, TEXT_CONTENT, "execute")
+        future = request(conversation, TEXT_CONTENT, "execute")
         question = conversation.prompt.query_one(Question)
-        await wait_for(pilot, lambda: question.display and question.has_focus)
+        await wait_for(pilot, lambda: question.display)
+        await pilot.pause(0.2)
+        assert side_bar.has_focus_within and not future.done()
+        await pilot.press("escape")
+        await wait_for(pilot, lambda: conversation.prompt.prompt_text_area.has_focus)
+        await focus_request(pilot, question)
         await wait_for(pilot, lambda: side_bar.region.right <= 0)
         await pilot.pause(0.2)
         text = screen_text(pilot.app)

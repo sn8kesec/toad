@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from itertools import count
 from typing import Any, Callable
 
 from textual.app import ComposeResult
@@ -20,14 +21,25 @@ from toad.answer import Answer
 type Options = list[Answer]
 
 
+_ask_ids = count(1)
+
+
 @dataclass
 class Ask:
-    """Data for Question."""
+    """A request for an answer from the user."""
 
     question: str
     options: Options
     get_content: Callable[[], Widget] | None = None
-    callback: Callable[[Answer], Any] | None = None
+    callback: Callable[[Answer | None], Any] | None = None
+    """Called once, with the answer, or `None` if the request was cancelled."""
+    review: Callable[[Ask], Any] | None = None
+    """Opens a screen to answer on. If set, the request is not answered inline."""
+    id: int = field(default_factory=lambda: next(_ask_ids))
+    """Identifies the request, so an answer applies to the request it was given for."""
+    answered: bool = False
+    screen: Any = None
+    """The screen opened by `review`, while it is open."""
 
 
 class NonSelectableLabel(widgets.Label):
@@ -212,6 +224,7 @@ class Question(containers.VerticalGroup, can_focus=True):
 
         index: int
         answer: Answer
+        ask_id: int | None = None
 
     def __init__(
         self,
@@ -227,6 +240,7 @@ class Question(containers.VerticalGroup, can_focus=True):
         self.set_reactive(Question.title, title)
         self._get_content = get_content
         self.set_reactive(Question.options, options or [])
+        self.ask_id: int | None = None
 
     def on_mount(self) -> None:
         def toggle_blink() -> None:
@@ -242,6 +256,9 @@ class Question(containers.VerticalGroup, can_focus=True):
         self._blink_timer.reset()
 
     def update(self, ask: Ask) -> None:
+        self.ask_id = ask.id
+        # A request answered on another screen has nothing to select here
+        self.can_focus = bool(ask.options)
         self.title = ask.question
         self._get_content = ask.get_content
         self.options = ask.options
@@ -277,10 +294,10 @@ class Question(containers.VerticalGroup, can_focus=True):
 
     def watch_selection(self, old_selection: int, new_selection: int) -> None:
         self.query("#option-container > .-active").remove_class("-active")
-        if new_selection >= 0:
-            self.query_one("#option-container").children[new_selection].add_class(
-                "-active"
-            )
+        children = self.query_one("#option-container").children
+        # The options may not be mounted yet
+        if 0 <= new_selection < len(children):
+            children[new_selection].add_class("-active")
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if self.selected and action in ("selection_up", "selection_down"):
@@ -307,26 +324,32 @@ class Question(containers.VerticalGroup, can_focus=True):
 
     def action_selection_down(self) -> None:
         self._reset_blink()
-        self.selection = min(len(self.options) - 1, self.selection + 1)
+        self.selection = max(0, min(len(self.options) - 1, self.selection + 1))
 
     def action_select(self) -> None:
+        if self.selected or not 0 <= self.selection < len(self.options):
+            # A request is answered once
+            return
         self._reset_blink()
+        self.selected = True
         self.post_message(
             self.Answer(
                 index=self.selection,
                 answer=self.options[self.selection],
+                ask_id=self.ask_id,
             )
         )
-        self.selected = True
 
     def action_select_kind(self, kind: str | tuple[str]) -> None:
         kinds = kind if isinstance(kind, tuple) else (kind,)
+        if self.selected:
+            return
         for kind in kinds:
             for index, answer in enumerate(self.options):
                 if answer.kind == kind:
                     self.selection = index
                     self.action_select()
-                    break
+                    return
 
     @on(Option.Selected)
     def on_option_selected(self, event: Option.Selected) -> None:
