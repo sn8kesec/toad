@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 from typing import TYPE_CHECKING, Callable, Literal, Self
 
 from textual import on
@@ -275,15 +276,22 @@ See on-screen instructions for details.
         self.clear()
 
     def action_cursor_right(self, select: bool = False) -> None:
-        if self._has_cursor and self.suggestion:
+        if (
+            self._has_cursor
+            and self.suggestion
+            and not select
+            and self.cursor_at_end_of_text
+        ):
             suggestion = self.suggestion
             if self.suggestions is not None:
                 # A path suggestion is one argument, whatever it contains
-                suggestion = suggestion.replace(" ", "\\ ")
+                suggestion = re.sub(r"([^\w@%+=:,./~-])", r"\\\1", suggestion)
             self.suggestion = ""
             self.suggestions = None
             self.insert(suggestion)
             return
+        # The base class would insert the suggestion wherever the cursor is
+        self.suggestion = ""
         super().action_cursor_right(select)
 
     def action_cursor_up(self, select: bool = False):

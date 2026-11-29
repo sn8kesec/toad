@@ -716,6 +716,42 @@ def test_right_accepts_a_path_with_a_space_as_one_argument(project):
     drive(make_app(project, mode=None), steps)
 
 
+def test_right_escapes_shell_characters_in_a_path(project):
+    (project / "cost$HOME a").write_text("")
+    (project / "cost$HOME b").write_text("")
+
+    async def steps(pilot) -> None:
+        prompt = pilot.app.screen.conversation.prompt
+        text_area = prompt.prompt_text_area
+        await wait_for(pilot, lambda: prompt.has_focus_within)
+        await type_text(pilot, "!cat co")
+        text_area.suggestions = ["st$HOME a", "st$HOME b"]
+        text_area.suggestion = "st$HOME a"
+        await pilot.press("right")
+        await pilot.pause()
+        assert prompt.text == "cat cost\\$HOME\\ a"
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_right_moves_the_cursor_inside_the_line(project):
+    """A suggestion is accepted only with the cursor at the end."""
+
+    async def steps(pilot) -> None:
+        prompt = pilot.app.screen.conversation.prompt
+        text_area = prompt.prompt_text_area
+        await wait_for(pilot, lambda: prompt.has_focus_within)
+        await type_text(pilot, "!git")
+        text_area.move_cursor((0, 1))
+        text_area.suggestion = " status"
+        await pilot.press("right")
+        await pilot.pause()
+        assert prompt.text == "git"
+        assert text_area.cursor_location == (0, 2)
+
+    drive(make_app(project, mode=None), steps)
+
+
 def test_footer_fits_at_80_columns(project):
     async def steps(pilot) -> None:
         screen = pilot.app.screen
