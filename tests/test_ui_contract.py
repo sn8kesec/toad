@@ -1,0 +1,729 @@
+"""Behavior that a visual change must not alter."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any, Awaitable, Callable
+
+import pytest
+from textual.geometry import Region
+from textual.widgets import Checkbox, Footer, Input, Label, Select
+from textual.widgets._key_panel import BindingsTable
+
+from toad.acp import messages as acp_messages
+from toad.agent_schema import Agent
+from toad.agents import read_agents
+from toad.app import ToadApp
+from toad.screens.agent_modal import AgentModal
+from toad.screens.command_edit_modal import CommandEditModal
+from toad.screens.main import MainScreen
+from toad.screens.permissions import PermissionsScreen
+from toad.screens.session_resume_modal import SessionResumeModal
+from toad.screens.sessions import SessionsScreen
+from toad.screens.settings import SettingsScreen
+from toad.screens.store import LauncherGridSelect, LauncherItem, StoreScreen
+from toad.settings_schema import SCHEMA
+from toad.widgets.grid_select import GridSelect
+from toad.widgets.question import Question
+from toad.widgets.side_bar import SideBar
+from toad.widgets.tool_call import ToolCall, ToolCallHeader
+
+from ui_support import (
+    CONTRACT_PATH,
+    LAUNCHER_AGENTS,
+    PERMISSION_DIFF,
+    PERMISSION_OPTIONS,
+    collect_contract,
+    make_app,
+    wait_for,
+    wait_for_agents,
+)
+
+THEMES = next(
+    field["choices"] for field in SCHEMA[0]["fields"] if field["key"] == "theme"
+)
+SIZES = [(140, 44), (100, 30), (80, 24)]
+WIDE = SIZES[0]
+
+
+def drive(
+    app: ToadApp, steps: Callable[[Any], Awaitable[None]], size: tuple[int, int] = WIDE
+) -> None:
+    async def run() -> None:
+        async with app.run_test(size=size) as pilot:
+            await pilot.pause()
+            await steps(pilot)
+
+    asyncio.run(run())
+
+
+@pytest.fixture
+def project(tmp_path):
+    path = tmp_path / "project"
+    (path / "src").mkdir(parents=True)
+    (path / "src" / "main.py").write_text("x = 1\n")
+    return path
+
+
+@pytest.fixture
+def launched(monkeypatch) -> list[str]:
+    """Agent identities the app was asked to launch."""
+    identities: list[str] = []
+    monkeypatch.setattr(
+        ToadApp,
+        "launch_agent",
+        lambda self, identity, **kwargs: identities.append(identity),
+    )
+    return identities
+
+
+# --- Recorded contract ------------------------------------------------------
+
+
+def test_bindings_and_settings_match_recording():
+    recorded = json.loads(CONTRACT_PATH.read_text("utf-8"))
+    current = json.loads(json.dumps(collect_contract()))
+    assert len(recorded["bindings"]) > 15
+    assert current["bindings"] == recorded["bindings"]
+    assert current["settings"] == recorded["settings"]
+
+
+# --- Home -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("index", range(len(LAUNCHER_AGENTS)))
+def test_number_key_launches_agent_in_saved_order(project, launched, index):
+    async def steps(pilot) -> None:
+        await wait_for_agents(pilot)
+        await pilot.press(str(index + 1))
+        await wait_for(pilot, lambda: launched)
+        assert launched == [LAUNCHER_AGENTS[index]]
+
+    drive(make_app(project), steps)
+
+
+def test_letter_key_launches_tenth_agent(project, launched):
+    identities = sorted(asyncio.run(read_agents()))[:15]
+    assert len(identities) >= 10
+
+    async def steps(pilot) -> None:
+        await wait_for_agents(pilot)
+        await pilot.press("a")
+        await wait_for(pilot, lambda: launched)
+        assert launched == [identities[9]]
+
+    drive(make_app(project, launcher=identities), steps)
+
+
+def test_unassigned_number_key_launches_nothing(project, launched):
+    async def steps(pilot) -> None:
+        await wait_for_agents(pilot)
+        await pilot.press("9")
+        await pilot.pause(0.2)
+        assert launched == []
+        assert isinstance(pilot.app.screen, StoreScreen)
+
+    drive(make_app(project), steps)
+
+
+@pytest.mark.xfail(strict=True, reason="An empty launcher has no grid to query")
+def test_number_key_with_empty_launcher(project, launched):
+    async def steps(pilot) -> None:
+        screen = pilot.app.screen
+        await wait_for(pilot, lambda: len(screen.query(GridSelect)) >= 2)
+        await pilot.press("1")
+        await pilot.pause(0.2)
+        assert launched == []
+
+    drive(make_app(project, launcher=[]), steps)
+
+
+@pytest.mark.xfail(strict=True, reason="A missing agent shifts index from label")
+def test_number_key_after_missing_agent(project, launched):
+    async def steps(pilot) -> None:
+        await wait_for_agents(pilot)
+        await pilot.press("2")
+        await wait_for(pilot, lambda: launched, timeout=1)
+        assert launched == ["openai.com"]
+
+    drive(make_app(project, launcher=["gone.example", "openai.com", "claude.com"]), steps)
+
+
+def test_launcher_grid_holds_only_items_in_saved_order(project):
+    async def steps(pilot) -> None:
+        await wait_for_agents(pilot)
+        grid = pilot.app.screen.query_one(LauncherGridSelect)
+        assert all(isinstance(child, LauncherItem) for child in grid.children)
+        assert [child.agent["identity"] for child in grid.children] == LAUNCHER_AGENTS
+
+    drive(make_app(project), steps)
+
+
+def test_every_agent_is_listed_on_home(project):
+    async def steps(pilot) -> None:
+        from toad.screens.store import AgentItem
+
+        await wait_for_agents(pilot)
+        listed = {item.agent["identity"] for item in pilot.app.screen.query(AgentItem)}
+        expected = {
+            identity
+            for identity, agent in (await read_agents()).items()
+            if agent["type"] in {"chat", "assistant", "coding"}
+        }
+        assert listed == expected
+
+    drive(make_app(project), steps)
+
+
+def test_space_launches_highlighted_and_enter_opens_details(project, launched):
+    async def steps(pilot) -> None:
+        await wait_for_agents(pilot)
+        await pilot.press("right", "space")
+        await wait_for(pilot, lambda: launched)
+        assert launched == [LAUNCHER_AGENTS[1]]
+        await pilot.press("enter")
+        await wait_for(pilot, lambda: isinstance(pilot.app.screen, AgentModal))
+        assert pilot.app.screen._agent["identity"] == LAUNCHER_AGENTS[1]
+        await pilot.press("escape")
+        await wait_for(pilot, lambda: isinstance(pilot.app.screen, StoreScreen))
+
+    drive(make_app(project), steps)
+
+
+def test_space_in_details_launches(project, launched):
+    async def steps(pilot) -> None:
+        await wait_for_agents(pilot)
+        await pilot.press("enter")
+        await wait_for(pilot, lambda: isinstance(pilot.app.screen, AgentModal))
+        await pilot.press("space")
+        await wait_for(pilot, lambda: launched)
+        assert launched == [LAUNCHER_AGENTS[0]]
+
+    drive(make_app(project), steps)
+
+
+def test_launcher_checkbox_round_trip(project):
+    async def steps(pilot) -> None:
+        await wait_for_agents(pilot)
+        await pilot.press("enter")
+        await wait_for(pilot, lambda: isinstance(pilot.app.screen, AgentModal))
+        checkbox = pilot.app.screen.query_one("#launcher-checkbox", Checkbox)
+
+        def saved() -> list[str]:
+            return pilot.app.settings.get("launcher.agents", str).splitlines()
+
+        assert checkbox.value
+        checkbox.toggle()
+        await pilot.pause()
+        assert saved() == LAUNCHER_AGENTS[1:]
+        checkbox.toggle()
+        await pilot.pause()
+        assert saved() == LAUNCHER_AGENTS
+
+    drive(make_app(project), steps)
+
+
+def test_launcher_arrow_keys(project):
+    async def steps(pilot) -> None:
+        await wait_for_agents(pilot)
+        grid = pilot.app.screen.query_one(LauncherGridSelect)
+        assert grid.has_focus and grid.highlighted == 0
+        await pilot.press("right", "right")
+        assert grid.highlighted == 2
+        await pilot.press("left")
+        assert grid.highlighted == 1
+        width, _ = grid.grid_size
+        await pilot.press("left", "down")
+        assert grid.highlighted == width
+        await pilot.press("up")
+        assert grid.highlighted == 0
+
+    drive(make_app(project), steps)
+
+
+def test_arrow_keys_cross_sections(project):
+    async def steps(pilot) -> None:
+        await wait_for_agents(pilot)
+        screen = pilot.app.screen
+        grids = list(screen.query(GridSelect))
+        launcher = grids[0]
+        launcher.highlight_last()
+        await pilot.press("down")
+        assert screen.focused is grids[1]
+        assert grids[1].highlighted == 0
+        await pilot.press("up")
+        assert screen.focused is launcher
+        launcher.highlighted = 0
+        await pilot.press("up")
+        assert screen.focused is grids[-1]
+
+    drive(make_app(project), steps)
+
+
+def test_tab_order_on_home(project):
+    async def steps(pilot) -> None:
+        await wait_for_agents(pilot)
+        screen = pilot.app.screen
+        grids = list(screen.query(GridSelect))
+        assert [w for w in screen.focus_chain if isinstance(w, GridSelect)] == grids
+        for grid in grids[1:]:
+            await pilot.press("tab")
+            assert screen.focused is grid
+        await pilot.press("shift+tab")
+        assert screen.focused is grids[-2]
+
+    drive(make_app(project), steps)
+
+
+def test_directory_edit(project):
+    async def steps(pilot) -> None:
+        from toad.widgets.directory_input import DirectoryInput
+
+        await wait_for_agents(pilot)
+        await pilot.press("ctrl+d")
+        await pilot.pause()
+        directory_input = pilot.app.screen.query_one(DirectoryInput)
+        assert directory_input.has_focus
+        directory_input.value = str(project / "src")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert pilot.app.project_dir == (project / "src").resolve()
+
+    drive(make_app(project), steps)
+
+
+# --- Conversation and sidebar -------------------------------------------------
+
+
+def test_sidebar_focus_and_dismiss(project):
+    async def steps(pilot) -> None:
+        screen = pilot.app.screen
+        assert isinstance(screen, MainScreen)
+        prompt = screen.conversation.prompt
+        await wait_for(pilot, lambda: prompt.has_focus_within)
+        await pilot.press("ctrl+b")
+        await pilot.pause()
+        assert screen.query_one(SideBar).has_focus_within
+        await pilot.press("escape")
+        await pilot.pause()
+        assert prompt.has_focus_within
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_hidden_sidebar_opens_and_closes(project):
+    async def steps(pilot) -> None:
+        screen = pilot.app.screen
+        side_bar = screen.query_one(SideBar)
+        conversation = screen.conversation
+        await wait_for(pilot, lambda: conversation.prompt.has_focus_within)
+        await pilot.pause()
+        assert side_bar.region.right <= 0
+        assert conversation.region.width == pilot.app.size.width
+        await pilot.press("ctrl+b")
+        await wait_for(pilot, lambda: side_bar.region.x == 0)
+        await pilot.press("escape")
+        await wait_for(pilot, lambda: side_bar.region.right <= 0)
+        assert conversation.prompt.has_focus_within
+
+    drive(make_app(project, mode=None, ui={"column": False}, sidebar={"hide": True}), steps)
+
+
+@pytest.mark.parametrize(
+    "group, key, value, css_class",
+    [
+        ("ui", "compact-input", True, "-compact-input"),
+        ("ui", "footer", False, "-hide-footer"),
+        ("ui", "status-line", False, "-hide-status-line"),
+        ("ui", "agent-title", False, "-hide-agent-title"),
+        ("ui", "info-bar", False, "-hide-info-bar"),
+        ("agent", "thoughts", False, "-hide-thoughts"),
+        ("sidebar", "hide", True, "-hide-sidebar"),
+    ],
+)
+def test_display_setting_toggles_class(project, group, key, value, css_class):
+    async def steps(pilot) -> None:
+        app = pilot.app
+        assert not app.has_class(css_class)
+        app.settings.set(f"{group}.{key}", value)
+        await pilot.pause()
+        assert app.has_class(css_class)
+        hidden = {
+            "-hide-footer": Footer,
+            "-hide-status-line": "StatusLine",
+            "-hide-agent-title": "AgentInfo",
+            "-hide-info-bar": "#info-container",
+        }.get(css_class)
+        if hidden is not None:
+            assert not app.screen.query(hidden).first().display
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_column_and_scrollbar_settings(project):
+    async def steps(pilot) -> None:
+        app = pilot.app
+        conversation = app.screen.conversation
+        app.settings.set("ui.column-width", 60)
+        app.settings.set("ui.column", True)
+        await pilot.pause()
+        assert conversation.region.width <= 60
+        app.settings.set("ui.scrollbar", "hidden")
+        await pilot.pause()
+        assert conversation.has_class("-scrollbar-hidden")
+        app.settings.set("ui.sessions-bar", "never")
+        await pilot.pause()
+        assert not app.screen.query("SessionsTabs").first().display
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_session_switching(project):
+    async def steps(pilot) -> None:
+        app = pilot.app
+        await app.new_session_screen(app.get_main_screen)
+        await pilot.pause()
+        assert app.current_mode == "session-2"
+        app.screen.action_session_previous()
+        await wait_for(pilot, lambda: app.current_mode == "session-1")
+        app.screen.action_session_next()
+        await wait_for(pilot, lambda: app.current_mode == "session-2")
+
+    drive(make_app(project, mode=None), steps)
+
+
+@pytest.mark.parametrize("sessions", [0, 1, 2])
+def test_sessions_screen(project, sessions):
+    async def steps(pilot) -> None:
+        app = pilot.app
+        for _ in range(sessions):
+            await app.new_session_screen(app.get_main_screen)
+        await pilot.pause()
+        app.push_screen("sessions")
+        await wait_for(pilot, lambda: isinstance(app.screen, SessionsScreen))
+        await pilot.pause()
+        assert len(app.screen.query("SessionSummary")) == sessions
+        instructions = app.screen.query(".instructions").first()
+        assert instructions.display is (sessions == 0)
+        await pilot.press("escape")
+        await wait_for(pilot, lambda: not isinstance(app.screen, SessionsScreen))
+
+    drive(make_app(project), steps)
+
+
+def test_agent_supplied_tool_title_is_literal(project):
+    title = "[bold red]Read[/] [@click=app.quit]x[/]"
+
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        await conversation.post(
+            ToolCall(
+                {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "call-1",
+                    "title": title,
+                    "kind": "read",
+                    "status": "failed",
+                    "content": [],
+                },
+                id="call-1",
+            )
+        )
+        await pilot.pause()
+        header = pilot.app.screen.query_one(ToolCallHeader)
+        content = header.visual
+        assert title in content.plain
+        # Failure is stated in words, not by color alone.
+        assert "failed" in content.plain
+
+    drive(make_app(project, mode=None), steps)
+
+
+# --- Permissions --------------------------------------------------------------
+
+ANSWER_KEYS = [
+    (["a"], "allow"),
+    (["A"], "always"),
+    (["r"], "reject"),
+    (["R"], "never"),
+    (["enter"], "allow"),
+    (["down", "down", "enter"], "reject"),
+    (["down", "down", "down", "down", "up", "enter"], "reject"),
+]
+
+
+def request(conversation, content: list[dict], kind: str) -> asyncio.Future:
+    future = asyncio.get_running_loop().create_future()
+    conversation.post_message(
+        acp_messages.RequestPermission(
+            options=[
+                {"optionId": option.id, "name": option.text, "kind": option.kind}
+                for option in PERMISSION_OPTIONS
+            ],
+            tool_call={
+                "toolCallId": "call-1",
+                "title": "Run [bold]tests[/]",
+                "kind": kind,
+                "content": content,
+            },
+            result_future=future,
+        )
+    )
+    return future
+
+
+def diff_content() -> list[dict]:
+    path, _, old, new = PERMISSION_DIFF
+    return [{"type": "diff", "path": path, "oldText": old, "newText": new}]
+
+
+TEXT_CONTENT = [
+    {"type": "content", "content": {"type": "text", "text": "rm -rf build"}}
+]
+
+
+@pytest.mark.parametrize("keys, expected", ANSWER_KEYS)
+def test_diff_permission_answers(project, keys, expected):
+    async def steps(pilot) -> None:
+        future = request(pilot.app.screen.conversation, diff_content(), "edit")
+        await wait_for(pilot, lambda: isinstance(pilot.app.screen, PermissionsScreen))
+        await wait_for(pilot, lambda: pilot.app.screen.query("DiffView"))
+        question = pilot.app.screen.question
+        assert question.has_focus and question.selection == 0
+        await pilot.press(*keys)
+        assert not future.done()
+        await wait_for(pilot, future.done)
+        assert future.result().id == expected
+
+    drive(make_app(project, mode=None), steps)
+
+
+@pytest.mark.parametrize("keys, expected", ANSWER_KEYS)
+def test_inline_permission_answers(project, keys, expected):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        future = request(conversation, TEXT_CONTENT, "execute")
+        question = conversation.prompt.query_one(Question)
+        await wait_for(pilot, lambda: question.display and question.has_focus)
+        assert question.selection == 0
+        await pilot.press(*keys)
+        await pilot.pause()
+        assert future.done() and future.result().id == expected
+        await wait_for(pilot, lambda: not question.display)
+
+    drive(make_app(project, mode=None), steps)
+
+
+@pytest.mark.parametrize("content, kind", [(diff_content(), "edit"), (TEXT_CONTENT, "execute")])
+def test_permission_click_highlights_without_submitting(project, content, kind):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        future = request(conversation, content, kind)
+        await wait_for(
+            pilot,
+            lambda: (
+                isinstance(pilot.app.screen, PermissionsScreen)
+                if kind == "edit"
+                else conversation.prompt.query_one(Question).has_focus
+            ),
+        )
+        question = pilot.app.screen.query(Question).last()
+        await wait_for(pilot, lambda: len(question.query("Option")) == 4)
+        await pilot.pause()
+        await pilot.click(question.query("Option")[1])
+        await pilot.pause(0.6)
+        assert question.selection == 1
+        assert not future.done()
+
+    drive(make_app(project, mode=None), steps)
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_permission_options_are_reachable_and_ordered(project, size):
+    async def steps(pilot) -> None:
+        request(pilot.app.screen.conversation, diff_content(), "edit")
+        await wait_for(pilot, lambda: isinstance(pilot.app.screen, PermissionsScreen))
+        await pilot.pause(0.2)
+        screen = pilot.app.screen
+        options = list(screen.question.query("Option"))
+        labels = [str(option.query_one("#label", Label).visual) for option in options]
+        assert labels == [option.text for option in PERMISSION_OPTIONS]
+        for option in options:
+            assert screen.can_view_entire(option)
+        assert screen.tool_container.region.width >= 20
+
+    drive(make_app(project, mode=None), steps, size)
+
+
+def test_dangerous_shell_command_is_highlighted(project):
+    async def steps(pilot) -> None:
+        text_area = pilot.app.screen.conversation.prompt.prompt_text_area
+        safe = text_area.highlight_shell("ls")
+        danger = text_area.highlight_shell("rm -rf /")
+
+        def styles(content) -> set[str]:
+            return {str(span.style) for span in content.spans}
+
+        assert any("error" in style for style in styles(danger))
+        assert not any("error" in style for style in styles(safe))
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_install_command_is_shown_before_running(project):
+    command = "curl -fsSL https://example.test/install.sh | bash"
+    results: list[str | None] = []
+
+    async def steps(pilot) -> None:
+        pilot.app.push_screen(CommandEditModal(command), results.append)
+        await wait_for(pilot, lambda: isinstance(pilot.app.screen, CommandEditModal))
+        await pilot.pause()
+        assert pilot.app.screen.text_area.text == command
+        assert pilot.app.screen.focused.id == "ok"
+        await pilot.press("escape")
+        await wait_for(pilot, lambda: results)
+        assert results == [None]
+
+    drive(make_app(project), steps)
+
+
+# --- Settings -----------------------------------------------------------------
+
+
+def test_settings_search_and_names(project):
+    recorded = json.loads(CONTRACT_PATH.read_text("utf-8"))["settings"]
+
+    async def steps(pilot) -> None:
+        app = pilot.app
+        app.push_screen("settings")
+        await wait_for(pilot, lambda: isinstance(app.screen, SettingsScreen))
+        screen = app.screen
+        await wait_for(pilot, lambda: len(screen.query(".setting")) > 20)
+        await pilot.pause(0.5)
+        controls = {w.name for w in screen.query(".input") if w.name}
+        assert controls <= set(recorded)
+        assert "ui.theme" in controls and "shell.warn_dangerous" in controls
+        assert screen.focused.id == "search"
+        await pilot.press(*"theme")
+        await pilot.pause()
+        shown = [w.name for w in screen.query(".setting") if w.display]
+        assert shown and all("theme" in name for name in shown)
+        screen.query_one("#search", Input).value = ""
+        await pilot.pause()
+        assert all(w.display for w in screen.query(".setting"))
+
+    drive(make_app(project), steps)
+
+
+def test_settings_change_is_saved(project):
+    async def steps(pilot) -> None:
+        app = pilot.app
+        app.action_settings()
+        await wait_for(pilot, lambda: isinstance(app.screen, SettingsScreen))
+        screen = app.screen
+        await wait_for(
+            pilot, lambda: any(s.name == "ui.theme" for s in screen.query(Select))
+        )
+        theme = next(s for s in screen.query(Select) if s.name == "ui.theme")
+        theme.value = "nord"
+        await pilot.pause()
+        assert app.theme == "nord"
+        await pilot.press("escape")
+        await wait_for(pilot, lambda: not isinstance(app.screen, SettingsScreen))
+        await wait_for(
+            pilot,
+            lambda: json.loads(app.settings_path.read_text())["ui"]["theme"] == "nord",
+        )
+
+    drive(make_app(project), steps)
+
+
+# --- Help panel ---------------------------------------------------------------
+
+
+async def help_text(pilot) -> str:
+    await pilot.press("f1")
+    await wait_for(pilot, lambda: pilot.app.screen.query(BindingsTable))
+    await pilot.pause(0.2)
+    table = pilot.app.screen.query_one(BindingsTable)
+    region = Region(0, 0, table.size.width, table.virtual_size.height)
+    return " ".join(strip.text for strip in table.render_lines(region))
+
+
+def assert_listed(text: str, *descriptions: str) -> None:
+    missing = [item for item in descriptions if item not in text]
+    assert not missing, (missing, text)
+
+
+def test_help_panel_lists_home_keys(project):
+    async def steps(pilot) -> None:
+        await wait_for_agents(pilot)
+        assert_listed(
+            await help_text(pilot),
+            "Details",
+            "Launch",
+            "Quick launch",
+            "Resume",
+            "Directory",
+            "Sessions",
+            "Settings",
+            "Help",
+        )
+
+    drive(make_app(project), steps)
+
+
+def test_help_panel_lists_conversation_and_permission_keys(project):
+    async def steps(pilot) -> None:
+        assert_listed(
+            await help_text(pilot), "Sidebar", "Home", "Sessions", "Settings", "Help"
+        )
+        await pilot.press("f1")
+        request(pilot.app.screen.conversation, diff_content(), "edit")
+        await wait_for(pilot, lambda: isinstance(pilot.app.screen, PermissionsScreen))
+        assert_listed(
+            await help_text(pilot),
+            "Allow once",
+            "Allow always",
+            "Reject once",
+            "Reject always",
+            "Next",
+            "Previous",
+        )
+
+    drive(make_app(project, mode=None), steps)
+
+
+# --- Every screen, size, and theme ----------------------------------------------
+
+
+@pytest.mark.parametrize("theme", [*THEMES, "ansi-dark", "ansi-light"])
+def test_screens_mount(project, theme):
+    async def steps(pilot) -> None:
+        app = pilot.app
+        app.theme = theme
+        await wait_for_agents(pilot)
+        agent: Agent = (await read_agents())["claude.com"]
+        for screen in (
+            lambda: AgentModal(agent),
+            lambda: CommandEditModal("ls"),
+            SessionResumeModal,
+            lambda: PermissionsScreen(PERMISSION_OPTIONS, [PERMISSION_DIFF]),
+            lambda: "settings",
+            lambda: "sessions",
+        ):
+            app.push_screen(screen())
+            await pilot.pause()
+            for size in SIZES:
+                await pilot.resize_terminal(*size)
+                await pilot.pause()
+            app.pop_screen()
+            await pilot.pause()
+        await app.new_session_screen(app.get_main_screen)
+        for size in SIZES:
+            await pilot.resize_terminal(*size)
+            await pilot.pause()
+        assert isinstance(app.screen, MainScreen)
+
+    drive(make_app(project), steps)
