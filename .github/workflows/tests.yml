@@ -19,20 +19,20 @@ permissions:
 jobs:
   pytest:
     # The run-ci label opts a draft into CI, including subsequent pushes.
-    # A labeled draft needs no extra run when marked ready.
     if: >-
       github.event_name != 'pull_request' ||
-      ((github.event.action != 'labeled' || github.event.label.name == 'run-ci') &&
-       (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'run-ci')) &&
-       (github.event.action != 'ready_for_review' || !contains(github.event.pull_request.labels.*.name, 'run-ci')))
+      (github.event.action == 'labeled' &&
+       github.event.pull_request.draft && github.event.label.name == 'run-ci') ||
+      (github.event.action != 'labeled' &&
+       (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'run-ci')))
     strategy:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     concurrency:
-      # A skipped job cannot cancel an active run. Pushes to main and manual
-      # runs each get a group of their own.
+      # A new test job replaces the previous one for this PR and OS. A skipped
+      # job leaves active jobs alone, and each main push or manual run is independent.
       group: ${{ github.workflow }}-${{ matrix.os }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
       cancel-in-progress: true
     timeout-minutes: 30
@@ -42,8 +42,8 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked
-      - name: Run pytest with timings
+      - name: Run pytest with timings (${{ inputs.pytest-workers || 'auto' }} workers)
         env:
           PYTEST_WORKERS: ${{ inputs.pytest-workers || 'auto' }}
         # Verbose output names each test when it starts, even if it hangs.
-        run: uv run --locked pytest -vv --durations=20 -n "$PYTEST_WORKERS"
+        run: uv run --locked pytest -v --durations=20 -n "$PYTEST_WORKERS"
