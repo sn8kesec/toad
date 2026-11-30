@@ -1,4 +1,5 @@
 import re  # re2 doesn't have MULTILINE
+from contextlib import suppress
 from dataclasses import replace
 from typing import Iterable
 from rich.text import Text
@@ -15,6 +16,7 @@ from textual.css.styles import RulesMap
 from textual.strip import Strip
 from textual.style import Style
 from textual.visual import RenderOptions, Visual
+from textual.widget import AwaitMount
 from textual import containers
 from textual.widgets import Static, Markdown
 
@@ -136,8 +138,24 @@ class ToolCall(containers.VerticalGroup):
         id: str | None = None,
         classes: str | None = None,
     ) -> None:
+        self._auto_expanding = False
+        self._manual_expand = False
+        self.abandoned = False
+        """Did the turn end with no result, so that none will come?"""
         self.set_reactive(ToolCall.tool_call, tool_call)
         super().__init__(id=id, classes=classes)
+
+    def validate_expanded(self, expanded: bool) -> bool:
+        if not self._auto_expanding:
+            self._manual_expand = True
+        return expanded
+
+    def _set_auto_expanded(self, expanded: bool) -> None:
+        self._auto_expanding = True
+        try:
+            self.expanded = expanded
+        finally:
+            self._auto_expanding = False
 
     async def update_tool_call(self, tool_call: protocol.ToolCall) -> None:
         """Update the tool call and recompose the widget.
@@ -175,6 +193,17 @@ class ToolCall(containers.VerticalGroup):
     def is_block_expanded(self) -> bool:
         return self.expanded
 
+    def _has_renderable_content(
+        self, tool_call_content: list[protocol.ToolCallContent]
+    ) -> bool:
+        for content in tool_call_content:
+            match content:
+                case {"type": "content", "content": {"type": "text", "text": str()}}:
+                    return True
+                case {"type": "diff", "path": _, "newText": _}:
+                    return True
+        return False
+
     def compose(self) -> ComposeResult:
         tool_call = self.tool_call
         assert tool_call is not None
@@ -183,8 +212,7 @@ class ToolCall(containers.VerticalGroup):
         self.set_class(tool_call.get("status") == "failed", "-failed")
         self.set_class(tool_call.get("status") == "completed", "-completed")
 
-        self.has_content = False
-        content_update = list(self._compose_content(content))
+        self.has_content = self._has_renderable_content(content)
 
         # Expand first, so the header is composed with the right icon
         self.check_expand()
@@ -193,14 +221,15 @@ class ToolCall(containers.VerticalGroup):
             "Expand to see full title"
         )
         with containers.VerticalGroup(id="tool-content"):
-            yield from content_update
+            if self.expanded:
+                yield from self._compose_content(content)
 
     def on_mount(self) -> None:
         self.check_expand()
 
     def check_expand(self) -> None:
         """Check if the tool call should auto-expand."""
-        if not self.has_content:
+        if self._manual_expand or not self.has_content:
             return
         tool_call = self.tool_call
         assert tool_call is not None
@@ -210,14 +239,14 @@ class ToolCall(containers.VerticalGroup):
         tool_call_expand = self.app.settings.get("tools.expand", str, expand=False)
         status = tool_call.get("status")
         if tool_call_expand == "always":
-            self.expanded = True
+            self._set_auto_expanded(True)
         elif tool_call_expand != "never" and status is not None:
-            if tool_call_expand == "success":
-                self.expanded = status == "completed"
-            elif tool_call_expand == "fail":
-                self.expanded = status == "failed"
-            elif tool_call_expand == "both":
-                self.expanded = status in ("completed", "failed")
+            should_expand = (
+                (tool_call_expand == "success" and status == "completed")
+                or (tool_call_expand == "fail" and status == "failed")
+                or (tool_call_expand == "both" and status in ("completed", "failed"))
+            )
+            self._set_auto_expanded(should_expand)
 
     @property
     def tool_call_header_content(self) -> StatusRow:
@@ -246,11 +275,27 @@ class ToolCall(containers.VerticalGroup):
 
         return StatusRow(Content.assemble(expand_icon, title), status_content)
 
-    def watch_expanded(self) -> None:
+    def watch_expanded(self, expanded: bool) -> None:
         try:
             self.query_one(ToolCallHeader).update(self.tool_call_header_content)
         except NoMatches:
             pass
+        if expanded:
+            try:
+                tool_content = self.query_one("#tool-content", containers.VerticalGroup)
+            except NoMatches:
+                pass
+            else:
+                if not tool_content.children:
+                    tool_call = self.tool_call
+                    content: list[protocol.ToolCallContent] = (
+                        (tool_call.get("content", None) or [])
+                        if tool_call is not None
+                        else []
+                    )
+                    if widgets := list(self._compose_content(content)):
+                        mounted = tool_content.mount(*widgets)
+                        self.call_later(self._update_cursor_after, mounted)
         from toad.widgets.conversation import Conversation
 
         try:
@@ -258,6 +303,15 @@ class ToolCall(containers.VerticalGroup):
         except NoMatches:
             pass
         else:
+            self.call_after_refresh(conversation.cursor.update_follow)
+
+    async def _update_cursor_after(self, mounted: AwaitMount) -> None:
+        """Fit the block cursor to content that was mounted by expanding."""
+        from toad.widgets.conversation import Conversation
+
+        await mounted
+        with suppress(NoMatches):
+            conversation = self.query_ancestor(Conversation)
             self.call_after_refresh(conversation.cursor.update_follow)
 
     @on(events.Click, "ToolCallHeader")
@@ -297,7 +351,6 @@ class ToolCall(containers.VerticalGroup):
             match content:
                 case {"type": "content", "content": sub_content}:
                     yield from compose_content_block(sub_content)
-                    self.has_content = True
                 case {
                     "type": "diff",
                     "path": path,
@@ -313,8 +366,6 @@ class ToolCall(containers.VerticalGroup):
                         diff_view_setting = self.app.settings.get("diff.view", str)
                         diff_view.split = diff_view_setting == "split"
                         diff_view.auto_split = diff_view_setting == "auto"
-
-                    self.has_content = True
 
                 case {"type": "terminal", "terminalId": terminal_id}:
                     pass

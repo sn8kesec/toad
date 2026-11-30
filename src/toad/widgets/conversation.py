@@ -286,6 +286,34 @@ This is a view of your conversation with the agent.
     def update_node_styles(self, animate: bool = True) -> None:
         pass
 
+    def _schedule_check_prune(self) -> None:
+        if (
+            self._anchored
+            and not self._anchor_released
+            and self.is_attached
+            and self.scroll_y >= self.max_scroll_y
+        ):
+            with suppress(NoMatches):
+                conversation = self.query_ancestor(Conversation)
+                if (
+                    conversation._require_check_prune
+                    and conversation.cursor_offset == -1
+                ):
+                    conversation.call_after_refresh(conversation.check_prune)
+
+    def anchor(self, anchor: bool = True) -> None:
+        super().anchor(anchor)
+        if anchor:
+            self._schedule_check_prune()
+
+    def _check_anchor(self) -> None:
+        super()._check_anchor()
+        self._schedule_check_prune()
+
+    def watch_scroll_y(self, old_value: float, new_value: float) -> None:
+        super().watch_scroll_y(old_value, new_value)
+        self._schedule_check_prune()
+
 
 class Conversation(containers.Vertical):
     """Holds the agent conversation (input, output, and various controls / information)."""
@@ -817,6 +845,7 @@ class Conversation(containers.Vertical):
     @on(AgentFail)
     async def on_agent_fail(self, message: AgentFail) -> None:
         self.prompt.cancel_requests()
+        self._abandon_tool_calls()
         self._prompt_pending = False
         self.agent_ready = True
         self._agent_fail = True
@@ -880,6 +909,8 @@ class Conversation(containers.Vertical):
     async def on_user_input_submitted(self, event: messages.UserInputSubmitted) -> None:
         if not event.body.strip():
             return
+        # A block picked earlier is no longer being read
+        self._reset_block_cursor()
         if event.shell:
             if await self.shell.is_busy():
                 if self.shell.terminal is not None:
@@ -920,6 +951,8 @@ class Conversation(containers.Vertical):
         self.busy_count += 1
         try:
             self.turn = "agent"
+            # Calls replayed from an earlier session
+            self._abandon_tool_calls()
             stop_reason = await self.agent.send_prompt(prompt)
         except jsonrpc.APIError as error:
             from toad.widgets.markdown_note import MarkdownNote
@@ -951,6 +984,7 @@ class Conversation(containers.Vertical):
             stop_reason: The stop reason returned from the Agent, or `None`.
         """
         self.turn = "client"
+        self._abandon_tool_calls()
         self._prompt_pending = False
         # A request the agent left open cannot be answered after its turn
         self.prompt.cancel_requests()
@@ -1749,21 +1783,46 @@ class Conversation(containers.Vertical):
         self.call_after_refresh(self.check_prune)
         return widget
 
+    def _abandon_tool_calls(self) -> None:
+        """Give up on tool calls that have no result, which allows pruning them."""
+        from toad.widgets.tool_call import ToolCall
+
+        for tool_call in self.contents.query_children(ToolCall):
+            tool_call.abandoned = True
+
+    def _reset_block_cursor(self) -> None:
+        self.cursor_offset = -1
+        self.cursor.visible = False
+        self.cursor.follow(None)
+
+    @property
+    def _is_following_bottom(self) -> bool:
+        return (
+            self.cursor_offset == -1
+            and self.window.is_anchored
+            and not self.window._anchor_released
+        )
+
     async def check_prune(self) -> None:
         """Check if a prune is required."""
-        if self._require_check_prune:
+        if self._require_check_prune and self._is_following_bottom:
             self._require_check_prune = False
             low_mark = self.app.settings.get("ui.prune_low_mark", int)
             high_mark = low_mark + self.app.settings.get("ui.prune_excess", int)
             await self.prune_window(low_mark, high_mark)
 
-    async def prune_window(self, low_mark: int, high_mark: int) -> None:
+    async def prune_window(self, low_mark: int, high_mark: int) -> bool:
         """Remove older children to keep within a certain range.
 
         Args:
             low_mark: Height to aim for.
             high_mark: Height to start pruning.
+
+        Returns:
+            `True` if any children were removed.
         """
+        from toad.widgets.terminal_tool import TerminalTool
+        from toad.widgets.tool_call import ToolCall
 
         assert high_mark >= low_mark
 
@@ -1771,39 +1830,103 @@ class Conversation(containers.Vertical):
 
         height = contents.virtual_size.height
         if height <= high_mark:
-            return
+            return False
         prune_children: list[Widget] = []
-        bottom_margin = 0
-        prune_height = 0
+
+        def is_running_tool(widget: Widget) -> bool:
+            if isinstance(widget, TerminalTool):
+                # The agent may ask for a terminal's output after its turn
+                return not widget.released and not self._agent_fail
+            return isinstance(widget, ToolCall) and not widget.abandoned and (
+                widget.tool_call is None
+                or widget.tool_call.get("status") in (None, "pending", "in_progress")
+            )
 
         if low_mark == 0:
-            prune_children = list(contents.children)
+            prune_children = [
+                child for child in contents.children if not is_running_tool(child)
+            ]
         else:
-            for child in contents.children:
+            top_margin = 0
+            kept_height = 0
+            last_displayed = True
+            for child in reversed(contents.children):
+                running_tool = is_running_tool(child)
                 if not child.display:
+                    if not running_tool and kept_height >= low_mark:
+                        prune_children.append(child)
+                    continue
+                if kept_height >= low_mark and not running_tool:
                     prune_children.append(child)
                     continue
                 top, _, bottom, _ = child.styles.margin
+                if last_displayed:
+                    bottom = 0
+                    last_displayed = False
                 child_height = child.outer_size.height
-                prune_height = (
-                    (prune_height - bottom_margin + max(bottom_margin, top))
-                    + bottom
+                kept_height = (
+                    (kept_height - top_margin + max(bottom, top_margin))
                     + child_height
+                    + top
                 )
-                bottom_margin = bottom
-                if height - prune_height <= low_mark:
-                    break
-                prune_children.append(child)
+                top_margin = top
+            prune_children.reverse()
 
-        self.cursor_offset = -1
-        self.cursor.visible = False
-        self.cursor.follow(None)
+        if not prune_children:
+            return False
+
+        following = self._is_following_bottom
+        cursor_block = self.cursor_block
+        if cursor_block is None or cursor_block in prune_children:
+            self._reset_block_cursor()
+        reading: Widget | None = None
+        if low_mark and not following and cursor_block is None:
+            # Keep the block a scrolled up reader sees in its place
+            reading = next(
+                (
+                    child
+                    for child in contents.displayed_children
+                    if child not in prune_children
+                    and child.virtual_region.bottom > self.window.scroll_y
+                ),
+                None,
+            )
+        reading_y = 0 if reading is None else reading.virtual_region.y
+        # Removing children may clamp the scroll position
+        scroll_y = self.window.scroll_y
         contents.refresh(layout=True)
 
-        if prune_children:
-            await contents.remove_children(prune_children)
+        await contents.remove_children(prune_children)
 
-        self.call_later(self.window.anchor)
+        if cursor_block is not None and cursor_block not in prune_children:
+            try:
+                self.cursor_offset = contents.displayed_children.index(cursor_block)
+            except ValueError:
+                self._reset_block_cursor()
+            else:
+                if (cursor_child := self.cursor_block_child) is not None:
+                    self.call_after_refresh(self.cursor.follow, cursor_child)
+                    self.call_after_refresh(
+                        self.window.scroll_to_center,
+                        cursor_child,
+                        animate=False,
+                        immediate=True,
+                    )
+                else:
+                    self._reset_block_cursor()
+
+        if following:
+            self.call_later(self.window.anchor)
+        elif reading is not None:
+            def keep_reading() -> None:
+                if reading.is_attached:
+                    moved = reading.virtual_region.y - reading_y
+                    self.window.scroll_to(
+                        y=scroll_y + moved, animate=False, immediate=True
+                    )
+
+            self.call_after_refresh(keep_reading)
+        return True
 
     async def new_terminal(self) -> Terminal:
         """Create a new interactive Terminal.
@@ -1981,6 +2104,8 @@ class Conversation(containers.Vertical):
             self.cursor.visible = False
         if scroll_end:
             self.window.scroll_end()
+        if reset_cursor or scroll_end:
+            self.call_after_refresh(self.check_prune)
         self.prompt.focus()
 
     async def action_select_block(self) -> None:
@@ -2092,10 +2217,12 @@ class Conversation(containers.Vertical):
             )
         else:
             self.cursor.visible = False
-            self.window.anchor(False)
+            if not self.window.is_anchored:
+                self.window.anchor()
             self.window.scroll_end(duration=2 / 10)
             self.cursor.follow(None)
             self.prompt.focus()
+            self.call_after_refresh(self.check_prune)
         self.refresh_bindings()
 
     async def slash_command(self, text: str) -> bool:
@@ -2132,7 +2259,8 @@ class Conversation(containers.Vertical):
                     severity="error",
                 )
                 return True
-            await self.prune_window(line_count, line_count)
+            if await self.prune_window(line_count, line_count) and not line_count:
+                self.call_later(self.window.anchor)
             return True
         elif command == "toad:rename":
             name = parameters.strip()

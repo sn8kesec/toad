@@ -11,10 +11,14 @@ from textual.geometry import Spacing
 from textual.visual import RenderOptions
 from textual.widgets import Collapsible, Footer, Static
 
+from toad.acp import messages as acp_messages
+from toad import messages
+from toad.agent import AgentFail
 from toad.session_tracker import SessionDetails
 from toad.ui_tokens import TEXT_CONTRAST, contrast_ratio
 from toad.widgets.agent_response import AgentResponse
 from toad.widgets.agent_thought import AgentThought
+from toad.widgets.note import Note
 from toad.widgets.plan import Plan
 from toad.widgets.project_directory_tree import ProjectDirectoryTree
 from toad.widgets.question import Ask, Question
@@ -268,6 +272,77 @@ def test_tool_call_update_changes_status(project):
     drive(make_app(project, mode=None), steps)
 
 
+def test_tool_call_manual_collapse_survives_update(project):
+    output = {"type": "content", "content": {"type": "text", "text": "output"}}
+
+    async def steps(pilot) -> None:
+        call = tool_call("in_progress", "Run tests", [output])
+        call.tool_call["kind"] = "execute"
+        await pilot.app.screen.conversation.post(call)
+        await pilot.pause(0.1)
+        assert call.expanded
+        await pilot.click(call.query_one(ToolCallHeader))
+        await pilot.pause(0.1)
+        assert not call.expanded
+        await call.update_tool_call({**call.tool_call, "status": "completed"})
+        await pilot.pause(0.1)
+        assert not call.expanded
+
+    drive(make_app(project, mode=None, tools={"expand": "always"}), steps)
+
+
+def test_tool_call_hidden_diff_lazy_mount_and_update(project):
+    from textual_diff_view import DiffView
+
+    diff1 = {"type": "diff", "path": "a.py", "oldText": "a\n", "newText": "b\n"}
+    diff2 = {"type": "diff", "path": "a.py", "oldText": "a\n", "newText": "c\n"}
+    diff3 = {"type": "diff", "path": "a.py", "oldText": "a\n", "newText": "updated_line\n"}
+
+    async def steps(pilot) -> None:
+        call = tool_call("in_progress", "Edit a.py", [diff1])
+        call.tool_call["kind"] = "edit"
+        await pilot.app.screen.conversation.post(call)
+        await pilot.pause(0.1)
+        assert not call.expanded
+        assert not call.query(DiffView)
+
+        await call.update_tool_call(
+            {**call.tool_call, "status": "completed", "content": [diff2]}
+        )
+        await pilot.pause(0.1)
+        assert not call.expanded
+        assert not call.query(DiffView)
+
+        await pilot.click(call.query_one(ToolCallHeader))
+        await wait_for(pilot, lambda: bool(call.query(DiffView)))
+        assert call.expanded
+
+        await call.update_tool_call({**call.tool_call, "content": [diff3]})
+        await pilot.pause(0.1)
+        assert call.expanded
+        assert len(call.query(DiffView)) == 1
+        assert "updated_line" in screen_text(pilot.app)
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_tool_call_auto_expands_on_fail_when_not_manually_overridden(project):
+    output = {"type": "content", "content": {"type": "text", "text": "boom"}}
+
+    async def steps(pilot) -> None:
+        call = tool_call("in_progress", "Run tests", [output])
+        call.tool_call["kind"] = "execute"
+        await pilot.app.screen.conversation.post(call)
+        await pilot.pause(0.1)
+        assert not call.expanded
+        await call.update_tool_call({**call.tool_call, "status": "failed"})
+        await pilot.pause(0.1)
+        assert call.expanded
+        assert "boom" in screen_text(pilot.app)
+
+    drive(make_app(project, mode=None, tools={"expand": "fail"}), steps)
+
+
 def test_thought_keeps_its_geometry_when_focused(project):
     async def steps(pilot) -> None:
         conversation = pilot.app.screen.conversation
@@ -448,6 +523,474 @@ def test_block_cursor_follows_blocks(project):
             )
 
     drive(make_app(project, mode=None), steps)
+
+
+def test_follow_after_cursor_at_bottom(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        window = conversation.window
+        await conversation.post(UserInput("Hello"))
+        await conversation.post(
+            AgentResponse("\n\n".join(f"line {index}" for index in range(25)))
+        )
+        await pilot.pause(0.2)
+        assert window.max_scroll_y > 0
+        assert window.scroll_y == window.max_scroll_y
+        await pilot.press("alt+up")
+        await wait_for(pilot, lambda: conversation.cursor_offset != -1)
+        await pilot.press("alt+down")
+        await wait_for(pilot, lambda: conversation.cursor_offset == -1)
+        await pilot.pause(0.3)
+        await conversation.post(
+            AgentResponse("\n\n".join(f"more {index}" for index in range(25)))
+        )
+        await wait_for(pilot, lambda: window.scroll_y == window.max_scroll_y)
+        assert window.is_anchored
+
+    drive(make_app(project, mode=None), steps, (80, 24))
+
+
+def test_deferred_prune_runs_on_manual_return_to_bottom(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        window = conversation.window
+        first = await conversation.post(UserInput("first"))
+        block = await conversation.post(
+            AgentResponse("\n\n".join(f"init {index}" for index in range(20)))
+        )
+        await conversation.post(
+            AgentResponse("\n\n".join(f"tail {index}" for index in range(20)))
+        )
+        await pilot.pause(0.2)
+        window.scroll_to(y=block.virtual_region.y, animate=False)
+        await pilot.pause(0.2)
+        assert window.scroll_y < window.max_scroll_y
+        top = block.region.y
+
+        for batch in range(4):
+            await conversation.post(
+                AgentResponse(
+                    "\n\n".join(f"batch {batch} line {index}" for index in range(25))
+                )
+            )
+        await pilot.pause(0.2)
+        assert first.is_attached
+        assert block.region.y == top
+
+        window.scroll_to(y=window.max_scroll_y, animate=False)
+        await wait_for(pilot, lambda: not first.is_attached)
+
+    drive(
+        make_app(project, mode=None, ui={"prune_low_mark": 100, "prune_excess": 20}),
+        steps,
+        (80, 24),
+    )
+
+
+def test_clear_command_prunes_while_scrolled_up(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        window = conversation.window
+        for batch in range(4):
+            await conversation.post(
+                AgentResponse("\n\n".join(f"line {batch}-{index}" for index in range(15)))
+            )
+        await pilot.pause(0.2)
+        assert window.max_scroll_y > 0
+        window.scroll_to(y=0, animate=False)
+        await pilot.pause(0.1)
+        assert window.scroll_y < window.max_scroll_y
+
+        assert await conversation.slash_command("/toad:clear")
+        await pilot.pause(0.2)
+        assert not conversation.contents.children
+        assert window.is_anchored
+        assert not window._anchor_released
+
+    drive(make_app(project, mode=None), steps, (80, 24))
+
+
+def test_prune_keeps_pending_and_in_progress_tools_only(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        first = await conversation.post(UserInput("first"))
+        pending = await conversation.post(tool_call("pending", call_id="call-pending"))
+        running = await conversation.post(
+            tool_call("in_progress", call_id="call-running")
+        )
+        done = await conversation.post(tool_call("completed", call_id="call-done"))
+        for batch in range(4):
+            await conversation.post(
+                AgentResponse(
+                    "\n\n".join(f"fill {batch} line {index}" for index in range(25))
+                )
+            )
+        await wait_for(pilot, lambda: not first.is_attached)
+        assert not done.is_attached
+        assert pending.is_attached
+        assert running.is_attached
+
+        await running.update_tool_call({**running.tool_call, "status": "completed"})
+        await conversation.post(
+            AgentResponse("\n\n".join(f"after {index}" for index in range(80)))
+        )
+        await wait_for(pilot, lambda: not running.is_attached)
+        assert pending.is_attached
+
+    drive(
+        make_app(project, mode=None, ui={"prune_low_mark": 100, "prune_excess": 20}),
+        steps,
+        (80, 24),
+    )
+
+
+def test_clear_command_that_removes_nothing_leaves_the_reader(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        window = conversation.window
+        await conversation.post(
+            AgentResponse("\n\n".join(f"line {index}" for index in range(60)))
+        )
+        await wait_for(pilot, lambda: window.max_scroll_y > 20)
+        await wait_for(pilot, lambda: window.scroll_y == window.max_scroll_y)
+        window.scroll_to(y=5, animate=False)
+        await wait_for(pilot, lambda: window.scroll_y == 5)
+        assert await conversation.slash_command("/toad:clear 5000")
+        await pilot.pause(0.3)
+        assert window.scroll_y == 5
+
+    drive(make_app(project, mode=None), steps, (80, 24))
+
+
+def test_submit_drops_a_stale_block_cursor(project):
+    """A block that was clicked earlier does not turn pruning off."""
+
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        first = await conversation.post(UserInput("first"))
+        conversation.cursor_offset = 0
+        conversation.refresh_block_cursor()
+        await pilot.pause(0.1)
+        conversation.post_message(messages.UserInputSubmitted("next", False))
+        await wait_for(pilot, lambda: conversation.cursor_offset == -1)
+        await conversation.post(
+            AgentResponse("\n\n".join(f"line {index}" for index in range(80)))
+        )
+        await wait_for(pilot, lambda: not first.is_attached)
+
+    drive(
+        make_app(project, mode=None, ui={"prune_low_mark": 100, "prune_excess": 20}),
+        steps,
+        (80, 24),
+    )
+
+
+@pytest.mark.parametrize("end", ["turn_over", "agent_fail"])
+def test_unfinished_tool_can_be_cleared_after_the_turn(project, end):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        pending = await conversation.post(tool_call("pending"))
+        conversation.turn = "agent"
+        await conversation.slash_command("/toad:clear")
+        await pilot.pause(0.2)
+        assert pending.is_attached
+        if end == "turn_over":
+            await conversation.agent_turn_over("cancelled")
+        else:
+            await conversation.on_agent_fail(AgentFail("gone"))
+        # A later turn does not protect it again
+        conversation.turn = "agent"
+        await conversation.slash_command("/toad:clear")
+        await wait_for(pilot, lambda: not pending.is_attached)
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_clear_keeps_the_block_being_read_in_place(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        window = conversation.window
+        blocks = [
+            await conversation.post(
+                AgentResponse("\n\n".join(f"{block}-{index}" for index in range(20)))
+            )
+            for block in range(4)
+        ]
+        await wait_for(pilot, lambda: window.max_scroll_y > 100)
+        await wait_for(pilot, lambda: window.scroll_y == window.max_scroll_y)
+        target = blocks[2].virtual_region.y + 3
+        window.scroll_to(y=target, animate=False)
+        await wait_for(pilot, lambda: window.scroll_y == target)
+        top = blocks[2].region.y
+        assert await conversation.slash_command("/toad:clear 60")
+        await wait_for(pilot, lambda: not blocks[0].is_attached)
+        await pilot.pause(0.3)
+        assert blocks[2].region.y == top
+
+    drive(make_app(project, mode=None), steps, (80, 24))
+
+
+def test_automatic_expand_follows_the_status(project):
+    """Until the user expands or collapses the call."""
+    text = [{"type": "content", "content": {"type": "text", "text": "output"}}]
+
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        call = await conversation.post(tool_call("failed", content=text))
+        call.tool_call["kind"] = "execute"
+        await call.update_tool_call({**call.tool_call})
+        await wait_for(pilot, lambda: call.expanded)
+        await call.update_tool_call({**call.tool_call, "status": "completed"})
+        await wait_for(pilot, lambda: not call.expanded)
+        call.expand_block()
+        await call.update_tool_call({**call.tool_call, "status": "in_progress"})
+        await pilot.pause(0.1)
+        assert call.expanded
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_prune_keeps_tail_after_running_tools_exceeding_high_mark(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        old = await conversation.post(Note("old line\n" * 10))
+        tool_text = "\n".join(f"tool line {index}" for index in range(30))
+        running_tools = []
+        for index in range(6):
+            call = tool_call(
+                "in_progress",
+                title=f"Tool {index}",
+                content=[{"type": "content", "content": {"type": "text", "text": tool_text}}],
+                call_id=f"running-{index}",
+            )
+            call.expanded = True
+            running_tools.append(await conversation.post(call))
+        await pilot.pause(0.2)
+        assert sum(tool.outer_size.height for tool in running_tools) > 100
+
+        user = await conversation.post(UserInput("my new prompt"))
+        response = await conversation.post(AgentResponse("my new response"))
+        await wait_for(pilot, lambda: not old.is_attached)
+        assert all(tool.is_attached for tool in running_tools)
+        assert user.is_attached
+        assert response.is_attached
+
+        # A single active tool followed by multiple older notes still prunes excess
+        # older notes above the low_mark tail while keeping the newest prompt.
+        for tool in running_tools:
+            await tool.update_tool_call({**tool.tool_call, "status": "completed"})
+            tool.expanded = False
+        lead_tool = await conversation.post(
+            tool_call("in_progress", title="Lead tool", call_id="lead-tool")
+        )
+        old_notes = [
+            await conversation.post(Note(f"batch {batch}\n" * 60))
+            for batch in range(4)
+        ]
+        latest = await conversation.post(UserInput("latest prompt"))
+        await wait_for(pilot, lambda: not old_notes[0].is_attached)
+        assert lead_tool.is_attached
+        assert latest.is_attached
+
+    drive(
+        make_app(project, mode=None, ui={"prune_low_mark": 80, "prune_excess": 20}),
+        steps,
+        (80, 24),
+    )
+
+
+def test_prune_preserves_cursor_block_child_on_surviving_response(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        old_blocks = [
+            await conversation.post(Note(f"old {batch}\n" * 20))
+            for batch in range(6)
+        ]
+        response = await conversation.post(
+            AgentResponse("first paragraph\n\nsecond paragraph\n\nthird paragraph")
+        )
+        await pilot.pause(0.2)
+        assert len(response.children) == 3
+        target_paragraph = response.children[1]
+
+        await pilot.press("alt+up")
+        await pilot.press("alt+up")
+        await wait_for(pilot, lambda: conversation.cursor_block_child is target_paragraph)
+        assert conversation.cursor_block is response
+        assert conversation.cursor.follow_widget is target_paragraph
+
+        assert await conversation.slash_command("/toad:clear 40")
+        await pilot.pause(0.2)
+        assert not old_blocks[0].is_attached
+        assert response.is_attached
+        assert conversation.cursor_block is response
+        assert conversation.cursor_offset == conversation.contents.displayed_children.index(
+            response
+        )
+        assert conversation.cursor_block_child is target_paragraph
+        assert conversation.cursor.follow_widget is target_paragraph
+        assert conversation.cursor.visible
+
+    drive(make_app(project, mode=None), steps, (80, 24))
+
+
+def test_clear_command_preserves_running_tools_and_updates_in_place(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        window = conversation.window
+        old_note = await conversation.post(Note("old line\n" * 15))
+        done = await conversation.post(tool_call("completed", call_id="done-1"))
+        active_payload = {
+            "sessionUpdate": "tool_call",
+            "toolCallId": "active-1",
+            "title": "Running tool",
+            "kind": "read",
+            "status": "in_progress",
+            "content": [],
+        }
+        pending_payload = {
+            "sessionUpdate": "tool_call",
+            "toolCallId": "pending-1",
+            "title": "Pending tool",
+            "kind": "read",
+            "status": "pending",
+            "content": [],
+        }
+        conversation.post_message(acp_messages.ToolCall(active_payload))
+        conversation.post_message(acp_messages.ToolCall(pending_payload))
+        await wait_for(
+            pilot, lambda: len(list(conversation.contents.query(ToolCall))) == 3
+        )
+        await pilot.pause(0.1)
+        window.scroll_to(y=0, animate=False)
+        await pilot.pause(0.1)
+
+        assert await conversation.slash_command("/toad:clear")
+        await wait_for(pilot, lambda: not old_note.is_attached and not done.is_attached)
+        await pilot.pause(0.1)
+
+        remaining_tools = list(conversation.contents.query(ToolCall))
+        assert [t.tool_call["toolCallId"] for t in remaining_tools] == [
+            "active-1",
+            "pending-1",
+        ]
+        assert window.is_anchored
+        assert not window._anchor_released
+
+        active_widget = remaining_tools[0]
+        completed_payload = {**active_payload, "status": "completed"}
+        conversation.post_message(
+            acp_messages.ToolCallUpdate(
+                completed_payload,
+                {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "active-1",
+                    "status": "completed",
+                },
+            )
+        )
+        await wait_for(
+            pilot, lambda: active_widget.tool_call["status"] == "completed"
+        )
+        assert list(conversation.contents.query(ToolCall)) == remaining_tools
+
+    drive(make_app(project, mode=None), steps, (80, 24))
+
+
+def test_prune_low_mark_zero_preserves_running_tools_on_check_prune(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        active_payload = {
+            "sessionUpdate": "tool_call",
+            "toolCallId": "cfg-active",
+            "title": "Active tool",
+            "kind": "read",
+            "status": "in_progress",
+            "content": [],
+        }
+        conversation.post_message(acp_messages.ToolCall(active_payload))
+        await wait_for(
+            pilot, lambda: len(list(conversation.contents.query(ToolCall))) == 1
+        )
+        active_widget = conversation.contents.query_one(ToolCall)
+
+        first_note = await conversation.post(Note("fill line\n" * 40))
+        await wait_for(pilot, lambda: not first_note.is_attached)
+        assert active_widget.is_attached
+        assert list(conversation.contents.query(ToolCall)) == [active_widget]
+
+        completed_payload = {**active_payload, "status": "completed"}
+        conversation.post_message(
+            acp_messages.ToolCallUpdate(
+                completed_payload,
+                {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "cfg-active",
+                    "status": "completed",
+                },
+            )
+        )
+        await wait_for(
+            pilot, lambda: active_widget.tool_call["status"] == "completed"
+        )
+        second_note = await conversation.post(Note("after line\n" * 40))
+        await wait_for(
+            pilot,
+            lambda: not active_widget.is_attached and not second_note.is_attached,
+        )
+
+    drive(
+        make_app(project, mode=None, ui={"prune_low_mark": 0, "prune_excess": 20}),
+        steps,
+        (80, 24),
+    )
+
+
+def test_prune_keeps_surviving_middle_cursor_block_in_view(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        window = conversation.window
+        old_blocks = [
+            await conversation.post(Note(f"old {batch}\n" * 30))
+            for batch in range(5)
+        ]
+        response = await conversation.post(AgentResponse("p1\n\np2\n\np3"))
+        tail = await conversation.post(Note("tail\n" * 60))
+        await pilot.pause(0.2)
+        assert len(response.children) == 3
+        target_paragraph = response.children[1]
+
+        for _ in range(3):
+            await pilot.press("alt+up")
+        await wait_for(pilot, lambda: conversation.cursor_block_child is target_paragraph)
+
+        await conversation.prune_window(120, 120)
+        await pilot.pause(0.1)
+        assert not old_blocks[0].is_attached
+        assert old_blocks[3].is_attached
+        assert response.is_attached
+        assert tail.is_attached
+        p2_y = target_paragraph.virtual_region.y + response.virtual_region.y
+        assert window.scroll_y <= p2_y < window.scroll_y + window.scrollable_content_region.height
+        assert not (window.is_anchored and not window._anchor_released)
+
+        assert await conversation.slash_command("/toad:clear 80")
+        await pilot.pause(0.1)
+        assert not old_blocks[3].is_attached
+        assert response.is_attached
+        assert tail.is_attached
+        assert conversation.cursor_block is response
+        assert conversation.cursor_block_child is target_paragraph
+        assert conversation.cursor.follow_widget is target_paragraph
+        assert conversation.cursor.visible
+
+        p2_y = target_paragraph.virtual_region.y + response.virtual_region.y
+        viewport_top = window.scroll_y
+        viewport_bottom = window.scroll_y + window.scrollable_content_region.height
+        assert viewport_top <= p2_y < viewport_bottom
+        assert not (window.is_anchored and not window._anchor_released)
+
+    drive(make_app(project, mode=None), steps, (80, 24))
 
 
 def test_text_selection(project):
