@@ -6,6 +6,7 @@ from typing import Callable
 from time import time
 from os import PathLike
 from pathlib import Path
+import threading
 
 from textual._partition import partition
 
@@ -22,37 +23,62 @@ class ScanJob:
         results: list[Path],
         path_filter: PathFilter | None = None,
         add_directories=False,
+        cancel_event: threading.Event | None = None,
+        on_error: Callable[[Exception], None] | None = None,
     ) -> None:
         self.queue = queue
         self.results = results
         self.name = name
         self.path_filter = path_filter
         self.add_directories = add_directories
+        self.cancel_event = cancel_event
+        self.on_error = on_error
+        self._task: asyncio.Task[None] | None = None
 
-    def start(self) -> None:
-        self._task = asyncio.create_task(self.run())
+    def start(self) -> asyncio.Task[None]:
+        self._task = asyncio.create_task(self.run(), name=self.name)
+        return self._task
+
+    def cancel(self) -> None:
+        if self.cancel_event is not None:
+            self.cancel_event.set()
+        if self._task is not None and not self._task.done():
+            self._task.cancel()
 
     async def run(self) -> None:
         queue = self.queue
         results = self.results
         add_directories = self.add_directories
+        cancel_event = self.cancel_event
         while True:
+            if cancel_event is not None and cancel_event.is_set():
+                break
             try:
                 scan_path = await queue.get()
             except asyncio.QueueShutDown:
                 break
-            paths, dir_paths = await asyncio.to_thread(
-                self._scan_directory, scan_path, self.path_filter
-            )
-            if add_directories:
-                results.extend(dir_paths)
-            results.extend(paths)
             try:
-                for path in dir_paths:
-                    await queue.put(path)
-            except asyncio.QueueShutDown:
-                break
-            queue.task_done()
+                if cancel_event is not None and cancel_event.is_set():
+                    break
+                paths, dir_paths = await asyncio.to_thread(
+                    self._scan_directory, scan_path, self.path_filter
+                )
+                if cancel_event is not None and cancel_event.is_set():
+                    break
+                if add_directories:
+                    results.extend(dir_paths)
+                results.extend(paths)
+                try:
+                    for path in dir_paths:
+                        await queue.put(path)
+                except asyncio.QueueShutDown:
+                    break
+            except Exception as error:
+                if self.on_error is not None:
+                    self.on_error(error)
+                raise
+            finally:
+                queue.task_done()
 
     def _scan_directory(
         self, root: Path, path_filter: PathFilter | None = None
@@ -66,12 +92,18 @@ class ScanJob:
         Returns:
             A tuple of lists of paths (FILES, DIRECTORIES)
         """
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            return [], []
         try:
             paths = list(root.iterdir())
         except IOError:
             paths = []
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            return [], []
         if path_filter is not None:
             paths = list(filterfalse(path_filter.match, paths))
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            return [], []
 
         try:
             paths, dir_paths = partition(Path.is_dir, paths)
@@ -103,6 +135,22 @@ async def scan(
     """
     queue: asyncio.Queue[Path] = asyncio.Queue()
     results: list[Path] = []
+    cancel_event = threading.Event()
+    first_error: Exception | None = None
+    tasks: list[asyncio.Task[None]] = []
+
+    def on_job_error(error: Exception) -> None:
+        nonlocal first_error
+        if cancel_event.is_set():
+            return
+        first_error = error
+        cancel_event.set()
+        queue.shutdown(immediate=True)
+        current_task = asyncio.current_task()
+        for task in tasks:
+            if task is not current_task and not task.done():
+                task.cancel()
+
     jobs = [
         ScanJob(
             f"scan-job #{index}",
@@ -110,24 +158,31 @@ async def scan(
             results,
             path_filter=path_filter,
             add_directories=add_directories,
+            cancel_event=cancel_event,
+            on_error=on_job_error,
         )
         for index in range(max_simultaneous)
     ]
     try:
         await queue.put(root)
-        for job in jobs:
-            job.start()
+        tasks = [job.start() for job in jobs]
         if max_duration is not None:
             try:
                 async with asyncio.timeout(max_duration):
                     await queue.join()
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 pass
         else:
             await queue.join()
-    except asyncio.CancelledError:
-        await queue.join()
-    queue.shutdown(immediate=True)
+    finally:
+        cancel_event.set()
+        queue.shutdown(immediate=True)
+        for job in jobs:
+            job.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+    if first_error is not None:
+        raise first_error
     return results
 
 

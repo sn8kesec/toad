@@ -437,23 +437,29 @@ class API:
         return request
 
     def _process_method_response(self, response: JSONObject) -> None:
-        if (id := response.get("id")) is not None and isinstance(id, int):
-            if (method_call := self._calls.get(id)) is not None:
-                try:
-                    result = response["result"]
-                except KeyError:
-                    if (error := response.get("error")) is not None:
-                        if isinstance(error, dict):
-                            code = error.get("error", -1)
-                            if not isinstance(code, int):
-                                code = -1
-                            message = str(error.get("message", "unknown error"))
-                            data = error.get("data", None)
-                            method_call.future.set_exception(
-                                APIError(code, message, data)
-                            )
+        if (
+            (id := response.get("id")) is not None
+            and isinstance(id, int)
+            and not isinstance(id, bool)
+            and ("result" in response or "error" in response)
+        ):
+            method_call = self._calls.pop(id, None)
+            if method_call is None or method_call.future.done():
+                return
+            if "result" in response:
+                method_call.future.set_result(response["result"])
+            else:
+                error = response.get("error")
+                if isinstance(error, dict):
+                    code = error.get("code", error.get("error", -1))
+                    if not isinstance(code, int) or isinstance(code, bool):
+                        code = -1
+                    message = str(error.get("message", "unknown error"))
+                    data = error.get("data", None)
+                    method_call.future.set_exception(APIError(code, message, data))
                 else:
-                    method_call.future.set_result(result)
+                    message = "unknown error" if error is None else str(error)
+                    method_call.future.set_exception(APIError(-1, message, None))
 
     def process_response(self, response: JSONType) -> None:
         if isinstance(response, list):

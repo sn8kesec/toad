@@ -55,8 +55,15 @@ FAULTS = [
 
 # Cases whose fault is fixed. The rest are expected failures until their fix.
 FIXED = {
+    "agent_fail_markup",
+    "rename_markup",
+    "late_session_update",
     "permission_dropped",
+    "unlisted_mode",
+    "command_without_description",
+    "tab_open_quote",
     "no_options",
+    "damaged_history",
     "double_enter",
     "typing_answers_permission",
     "follow_after_cursor",
@@ -64,6 +71,13 @@ FIXED = {
     "update_collapses_tool",
     "prune_running_tool",
     "hidden_diff",
+    "agent_exit",
+    "long_line",
+    "duplicate_response",
+    "shell_start",
+    "agent_orphan",
+    "scan_at_launch",
+    "scan_ignores_cancel",
 }
 
 TIMEOUT = 60
