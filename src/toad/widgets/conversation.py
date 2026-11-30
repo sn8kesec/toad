@@ -1892,6 +1892,8 @@ class Conversation(containers.Vertical):
                 None,
             )
         reading_y = 0 if reading is None else reading.virtual_region.y
+        # Removing children may clamp the scroll position
+        scroll_y = self.window.scroll_y
         contents.refresh(layout=True)
 
         await contents.remove_children(prune_children)
@@ -1916,8 +1918,6 @@ class Conversation(containers.Vertical):
         if following:
             self.call_later(self.window.anchor)
         elif reading is not None:
-            scroll_y = self.window.scroll_y
-
             def keep_reading() -> None:
                 if reading.is_attached:
                     moved = reading.virtual_region.y - reading_y
