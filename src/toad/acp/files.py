@@ -8,6 +8,15 @@ import stat
 from typing import NamedTuple
 
 
+MAX_PREVIEW_BYTES = 1024 * 1024
+DIRECTORY_FLAGS = (
+    os.O_DIRECTORY
+    | os.O_NOFOLLOW
+    # A directory may be searchable without being readable
+    | getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY))
+)
+
+
 class ResolvedPath(NamedTuple):
     """A path with symlinks and ".." followed."""
 
@@ -38,6 +47,8 @@ def resolve_path(project_root: Path, path: str) -> ResolvedPath:
 def _open(path: Path, flags: int) -> int:
     """Open a regular file. The path must be resolved.
 
+    No symlink is followed, so this opens the file that was checked, or fails.
+
     Args:
         path: Resolved path.
         flags: Flags for `os.open`.
@@ -48,10 +59,17 @@ def _open(path: Path, flags: int) -> int:
     Returns:
         A file descriptor.
     """
-    # The path has no symlinks, unless it changed since it was resolved.
-    # Opening a FIFO must not wait for the other end.
-    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    descriptor = os.open(path, flags, 0o666)
+    # Opening a FIFO must not wait for the other end
+    flags |= os.O_NOFOLLOW | os.O_NONBLOCK
+    parent = os.open(path.anchor, DIRECTORY_FLAGS)
+    try:
+        for name in path.parts[1:-1]:
+            child = os.open(name, DIRECTORY_FLAGS, dir_fd=parent)
+            os.close(parent)
+            parent = child
+        descriptor = os.open(path.name or ".", flags, 0o666, dir_fd=parent)
+    finally:
+        os.close(parent)
     try:
         if not stat.S_ISREG(os.fstat(descriptor).st_mode):
             raise OSError(f"Not a regular file: {str(path)!r}")
@@ -65,6 +83,27 @@ def read_text(path: Path, errors: str = "ignore") -> str:
     """Read text from a resolved path."""
     with open(_open(path, os.O_RDONLY), encoding="utf-8", errors=errors) as file:
         return file.read()
+
+
+def read_preview(path: Path) -> str | None:
+    """Read text from a resolved path, to show the user what a write replaces.
+
+    Args:
+        path: Resolved path.
+
+    Returns:
+        Text, or a note if it can not be shown, or `None` if there is no file.
+    """
+    try:
+        with open(_open(path, os.O_RDONLY), "rb") as file:
+            data = file.read(MAX_PREVIEW_BYTES + 1)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        return f"[The existing file can not be shown: {error.strerror or error}]\n"
+    if len(data) > MAX_PREVIEW_BYTES:
+        return f"[The existing file is larger than {MAX_PREVIEW_BYTES:,} bytes]\n"
+    return data.decode("utf-8", "replace")
 
 
 def write_text(path: Path, content: str) -> None:

@@ -35,7 +35,6 @@ from toad.display_path import visible
 
 PROTOCOL_VERSION = 1
 MAX_LINE_BYTES = 10 * 1024 * 1024
-MAX_DIFF_BYTES = 1024 * 1024
 STOP_TIMEOUT_SECONDS = 2.0
 CLOSED_OUTPUT_TIMEOUT_SECONDS = 5.0
 DRAIN_TIMEOUT_SECONDS = 5.0
@@ -731,7 +730,10 @@ class Agent(AgentBase):
             {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
         ]
         message = messages.RequestPermission(
-            options, self._outside_tool_call(resolved.path, new_text), result_future
+            options,
+            self._outside_tool_call(resolved.path, new_text),
+            result_future,
+            outside=True,
         )
         answer = await result_future if self.post_message(message) else None
         if answer is None:
@@ -766,29 +768,18 @@ class Agent(AgentBase):
                 "kind": "read",
                 "title": f"Read a file outside the project: {visible(str(path))}",
             }
-        tool_call: protocol.ToolCallUpdatePermissionRequest = {
-            "toolCallId": "fs/write_text_file",
-            "title": f"Write a file outside the project: {visible(str(path))}",
-        }
-        with suppress(OSError):
-            if (size := path.stat().st_size) > MAX_DIFF_BYTES:
-                new_size = len(new_text.encode("utf-8", "ignore"))
-                text = f"Replaces {size:,} bytes with {new_size:,} bytes."
-                return {
-                    **tool_call,
-                    "kind": "other",
-                    "content": [
-                        {"type": "content", "content": {"type": "text", "text": text}}
-                    ],
-                }
+        # The old text is read if the user opens the review
         diff: protocol.ToolCallContentDiff = {
             "type": "diff",
             "path": str(path),
             "newText": new_text,
         }
-        with suppress(OSError):
-            diff["oldText"] = files.read_text(path, errors="replace")
-        return {**tool_call, "kind": "edit", "content": [diff]}
+        return {
+            "toolCallId": "fs/write_text_file",
+            "kind": "edit",
+            "title": f"Write a file outside the project: {visible(str(path))}",
+            "content": [diff],
+        }
 
     @jsonrpc.expose("fs/read_text_file")
     async def rpc_read_text_file(

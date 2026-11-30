@@ -175,6 +175,120 @@ def test_file_swapped_after_it_is_resolved_is_not_followed(project, outside, mon
     run_agent(project, steps)
 
 
+@pytest.mark.parametrize("use", [read, write])
+@pytest.mark.parametrize("is_outside", [False, True])
+def test_parent_swapped_after_it_is_resolved_is_not_followed(
+    project, outside, monkeypatch, use, is_outside
+):
+    """Nothing is opened through a directory that became a symlink."""
+    other = outside.parent / "other"
+    other.mkdir()
+    (other / "main.py").write_text("other")
+    (outside / "main.py").write_text("outside")
+    parent = outside if is_outside else project / "src"
+    resolve_path = acp_agent.files.resolve_path
+    resolved = 0
+
+    def swap(root: Path, path: str):
+        nonlocal resolved
+        resolved += 1
+        result = resolve_path(root, path)
+        if resolved == (2 if is_outside else 1):
+            parent.rename(outside.parent / "moved")
+            parent.symlink_to(other)
+        return result
+
+    monkeypatch.setattr(acp_agent.files, "resolve_path", swap)
+
+    async def steps(agent, target) -> None:
+        task = use(agent, parent / "main.py")
+        if is_outside:
+            await asyncio.sleep(0.05)
+            target.requests[0].result_future.set_result(ALLOW)
+        if use is read:
+            assert await task == {"content": ""}
+        else:
+            with pytest.raises(OSError):
+                await task
+        assert (other / "main.py").read_text() == "other"
+
+    run_agent(project, steps)
+
+
+@pytest.fixture
+def opened(monkeypatch) -> list:
+    """Paths that were opened."""
+    paths: list[Path] = []
+    _open = acp_agent.files._open
+
+    def record(path: Path, flags: int) -> int:
+        paths.append(path)
+        return _open(path, flags)
+
+    monkeypatch.setattr(acp_agent.files, "_open", record)
+    return paths
+
+
+@pytest.mark.parametrize("use", [read, write])
+@pytest.mark.parametrize("answer, accept", [(REJECT, True), (None, True), (None, False)])
+def test_nothing_is_opened_without_approval(
+    project, outside, opened, use, answer, accept
+):
+    async def steps(agent, target) -> None:
+        target.accept = accept
+        task = use(agent, outside / "secret.txt")
+        await asyncio.sleep(0.05)
+        assert opened == []
+        if accept:
+            target.requests[0].result_future.set_result(answer)
+        with pytest.raises(jsonrpc.JSONRPCError):
+            await task
+        assert opened == []
+
+    run_agent(project, steps)
+
+
+def test_review_shows_the_text_that_would_be_replaced(project, outside, opened):
+    """It is read when the user opens the review, and not before."""
+
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        task = write(make_agent(project, conversation), outside / "secret.txt")
+        await wait_for(pilot, lambda: conversation.prompt.request is not None)
+        await pilot.pause(0.3)
+        assert opened == []
+        await wait_for_diff(pilot)
+        assert opened == [outside / "secret.txt"]
+        assert "secret" in screen_text(pilot.app).replace("secret.txt", "")
+        await pilot.press("r")
+        with pytest.raises(jsonrpc.JSONRPCError, match="refused"):
+            await asyncio.wait_for(task, 5)
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_the_checked_path_is_shown(project, outside):
+    """The directory is a symlink while the request is drawn."""
+    other = outside.parent / "other"
+    other.mkdir()
+
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        task = write(make_agent(project, conversation), outside / "secret.txt")
+        await asyncio.sleep(0)
+        outside.rename(outside.parent / "moved")
+        outside.symlink_to(other)
+        await wait_for(pilot, lambda: conversation.prompt.request is not None)
+        await wait_for_diff(pilot)
+        prompt = pilot.app.screen.navigator.options[0].prompt
+        assert str(outside / "secret.txt") in str(prompt)
+        await pilot.press("r")
+        with pytest.raises(jsonrpc.JSONRPCError):
+            await asyncio.wait_for(task, 5)
+
+    drive(make_app(project, mode=None), steps)
+
+
 def test_request_that_cannot_be_shown_is_refused(project, outside):
     async def steps(agent, target) -> None:
         target.accept = False
@@ -219,20 +333,14 @@ def test_a_shorter_write_replaces_the_file(project):
     run_agent(project, steps)
 
 
-def test_a_large_file_is_not_shown_as_a_diff(project, outside, monkeypatch):
-    monkeypatch.setattr(acp_agent, "MAX_DIFF_BYTES", 3)
-
-    async def steps(agent, target) -> None:
-        task = write(agent, outside / "secret.txt")
-        await asyncio.sleep(0.05)
-        (message,) = target.requests
-        (content,) = message.tool_call["content"]
-        assert content["content"]["text"] == "Replaces 6 bytes with 3 bytes."
-        message.result_future.set_result(REJECT)
-        with pytest.raises(jsonrpc.JSONRPCError):
-            await task
-
-    run_agent(project, steps)
+def test_preview_of_a_file_that_would_be_replaced(outside, monkeypatch):
+    preview = acp_agent.files.read_preview
+    assert preview(outside / "secret.txt") == "secret"
+    assert preview(outside / "missing.txt") is None
+    # These are not mistaken for a new file
+    assert "can not be shown" in preview(outside)
+    monkeypatch.setattr(acp_agent.files, "MAX_PREVIEW_BYTES", 3)
+    assert "larger than 3 bytes" in preview(outside / "secret.txt")
 
 
 def test_refusal_on_the_wire(project, outside):
