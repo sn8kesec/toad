@@ -146,6 +146,7 @@ def test_damaged_history_skips_bad_entries(tmp_path):
                 "{truncated",
                 '"just a string"',
                 '{"input": 123}',
+                f'{{"input": {"9" * 4301}}}',
                 '{"input": "second"}',
             ]
         )

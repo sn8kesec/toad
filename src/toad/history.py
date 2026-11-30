@@ -68,7 +68,8 @@ class History:
                 for line in lines:
                     try:
                         entry = json.loads(line)
-                    except json.JSONDecodeError:
+                    except ValueError:
+                        # Catches JSONDecodeError and oversized JSON integers (>4300 digits in Python 3.14).
                         continue
                     if not isinstance(entry, dict):
                         continue
