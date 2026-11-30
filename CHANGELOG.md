@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Style tweak for compact prompt
 - Fix for overly wide question text
+- Ask before an agent reads or writes a file outside the project with the ACP file methods
 
 ## [0.6.20] - 2016-05-22
 

@@ -1103,6 +1103,7 @@ class Conversation(containers.Vertical):
             message.result_future,
             options,
             message.tool_call,
+            outside=message.outside,
         )
         self._agent_response = None
         self._agent_thought = None
@@ -1369,6 +1370,7 @@ class Conversation(containers.Vertical):
         result_future: Future[Answer | None],
         options: list[Answer],
         tool_call_update: acp_protocol.ToolCallUpdatePermissionRequest,
+        outside: bool = False,
     ) -> None:
         """Show a request for permission. It is answered only by an explicit action.
 
@@ -1376,6 +1378,7 @@ class Conversation(containers.Vertical):
             result_future: Receives the answer, or `None` if the request is cancelled.
             options: The answers on offer.
             tool_call_update: The tool call that needs permission.
+            outside: Are the paths resolved, and outside of the project?
         """
 
         def resolve(answer: Answer | None) -> None:
@@ -1446,21 +1449,32 @@ class Conversation(containers.Vertical):
                 sound="question",
             )
             paths_content = Content("\n").join(
-                Content(visible(get_display_path(path, project_path)[0]))
+                Content(
+                    visible(path if outside else get_display_path(path, project_path)[0])
+                )
                 for path, *_ in diffs
             )
 
             def review(ask: Ask) -> None:
                 if ask.screen is not None or ask.answered:
                     return
+                from toad.acp.files import read_preview
                 from toad.screens.permissions import PermissionsScreen
 
                 # Reserved here, so a second key cannot open a second screen
                 ask.screen = PermissionsScreen(
                     options,
-                    diffs,
+                    (
+                        [
+                            (path1, path2, read_preview(Path(path2)), new_text)
+                            for path1, path2, _, new_text in diffs
+                        ]
+                        if outside
+                        else diffs
+                    ),
                     agent_name=agent_name,
                     project_path=project_path,
+                    outside=outside,
                     on_answer=lambda answer: self.prompt.answer(ask.id, answer),
                 )
                 self.run_worker(self._review_permission(ask))

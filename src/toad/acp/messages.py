@@ -51,6 +51,8 @@ class RequestPermission(AgentMessage):
     options: list[protocol.PermissionOption]
     tool_call: protocol.ToolCallUpdatePermissionRequest
     result_future: Future[Answer | None]
+    outside: bool = False
+    """Are the paths resolved by Toad, and outside of the project?"""
 
 
 @dataclass

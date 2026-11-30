@@ -183,6 +183,7 @@ class PermissionsScreen(ToadScreen[Answer | None]):
         agent_name: str = "The Agent",
         *,
         project_path: Path | None = None,
+        outside: bool = False,
         on_answer: Callable[[Answer], Any] | None = None,
         name: str | None = None,
         id: str | None = None,
@@ -195,6 +196,7 @@ class PermissionsScreen(ToadScreen[Answer | None]):
             diffs: List of diffs to display, tuples of (PATH1, PATH2, SOURCE1, SOURCE2)
             agent_name: Name of the agent.
             project_path: Project directory, used to show relative paths.
+            outside: Are the paths resolved, and outside of the project?
             on_answer: Called with the answer as soon as it is given, which may be
                 before the screen can close.
             name: Textual name attribute.
@@ -206,6 +208,7 @@ class PermissionsScreen(ToadScreen[Answer | None]):
         self.diffs = diffs
         self.agent_name = agent_name
         self.project_path = project_path
+        self.outside = outside
         self.on_answer = on_answer
         self._close_requested = False
         self._close_result: Answer | None = None
@@ -326,7 +329,11 @@ class PermissionsScreen(ToadScreen[Answer | None]):
         option_id = f"item-{self.index}"
         from toad.widgets.diff_view import make_diff
 
-        path, outside = get_display_path(path2, self.project_path)
+        if self.outside:
+            # Shown as checked. A directory may have changed since.
+            path, outside = path2, True
+        else:
+            path, outside = get_display_path(path2, self.project_path)
         diff_view = make_diff(
             path, path, before, after, id=option_id, outside=outside
         )
