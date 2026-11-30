@@ -59,6 +59,11 @@ FIXED = {
     "no_options",
     "double_enter",
     "typing_answers_permission",
+    "follow_after_cursor",
+    "prune_moves_reader",
+    "update_collapses_tool",
+    "prune_running_tool",
+    "hidden_diff",
 }
 
 TIMEOUT = 60

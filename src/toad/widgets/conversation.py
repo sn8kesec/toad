@@ -260,6 +260,34 @@ This is a view of your conversation with the agent.
     def update_node_styles(self, animate: bool = True) -> None:
         pass
 
+    def _schedule_check_prune(self) -> None:
+        if (
+            self._anchored
+            and not self._anchor_released
+            and self.is_attached
+            and self.scroll_y >= self.max_scroll_y
+        ):
+            with suppress(NoMatches):
+                conversation = self.query_ancestor(Conversation)
+                if (
+                    conversation._require_check_prune
+                    and conversation.cursor_offset == -1
+                ):
+                    conversation.call_after_refresh(conversation.check_prune)
+
+    def anchor(self, anchor: bool = True) -> None:
+        super().anchor(anchor)
+        if anchor:
+            self._schedule_check_prune()
+
+    def _check_anchor(self) -> None:
+        super()._check_anchor()
+        self._schedule_check_prune()
+
+    def watch_scroll_y(self, old_value: float, new_value: float) -> None:
+        super().watch_scroll_y(old_value, new_value)
+        self._schedule_check_prune()
+
 
 class Conversation(containers.Vertical):
     """Holds the agent conversation (input, output, and various controls / information)."""
@@ -1666,9 +1694,17 @@ class Conversation(containers.Vertical):
         self.call_after_refresh(self.check_prune)
         return widget
 
+    @property
+    def _is_following_bottom(self) -> bool:
+        return (
+            self.cursor_offset == -1
+            and self.window.is_anchored
+            and not self.window._anchor_released
+        )
+
     async def check_prune(self) -> None:
         """Check if a prune is required."""
-        if self._require_check_prune:
+        if self._require_check_prune and self._is_following_bottom:
             self._require_check_prune = False
             low_mark = self.app.settings.get("ui.prune_low_mark", int)
             high_mark = low_mark + self.app.settings.get("ui.prune_excess", int)
@@ -1681,6 +1717,7 @@ class Conversation(containers.Vertical):
             low_mark: Height to aim for.
             high_mark: Height to start pruning.
         """
+        from toad.widgets.tool_call import ToolCall
 
         assert high_mark >= low_mark
 
@@ -1690,37 +1727,78 @@ class Conversation(containers.Vertical):
         if height <= high_mark:
             return
         prune_children: list[Widget] = []
-        bottom_margin = 0
-        prune_height = 0
+
+        def is_running_tool(widget: Widget) -> bool:
+            return isinstance(widget, ToolCall) and (
+                widget.tool_call is None
+                or widget.tool_call.get("status") in (None, "pending", "in_progress")
+            )
 
         if low_mark == 0:
-            prune_children = list(contents.children)
+            prune_children = [
+                child for child in contents.children if not is_running_tool(child)
+            ]
         else:
-            for child in contents.children:
+            top_margin = 0
+            kept_height = 0
+            last_displayed = True
+            for child in reversed(contents.children):
+                running_tool = is_running_tool(child)
                 if not child.display:
+                    if not running_tool and kept_height >= low_mark:
+                        prune_children.append(child)
+                    continue
+                if kept_height >= low_mark and not running_tool:
                     prune_children.append(child)
                     continue
                 top, _, bottom, _ = child.styles.margin
+                if last_displayed:
+                    bottom = 0
+                    last_displayed = False
                 child_height = child.outer_size.height
-                prune_height = (
-                    (prune_height - bottom_margin + max(bottom_margin, top))
-                    + bottom
+                kept_height = (
+                    (kept_height - top_margin + max(bottom, top_margin))
                     + child_height
+                    + top
                 )
-                bottom_margin = bottom
-                if height - prune_height <= low_mark:
-                    break
-                prune_children.append(child)
+                top_margin = top
+            prune_children.reverse()
 
-        self.cursor_offset = -1
-        self.cursor.visible = False
-        self.cursor.follow(None)
+        if not prune_children:
+            return
+
+        cursor_block = self.cursor_block
+        if cursor_block is None or cursor_block in prune_children:
+            self.cursor_offset = -1
+            self.cursor.visible = False
+            self.cursor.follow(None)
         contents.refresh(layout=True)
 
-        if prune_children:
-            await contents.remove_children(prune_children)
+        await contents.remove_children(prune_children)
 
-        self.call_later(self.window.anchor)
+        if cursor_block is not None and cursor_block not in prune_children:
+            try:
+                self.cursor_offset = contents.displayed_children.index(cursor_block)
+            except ValueError:
+                self.cursor_offset = -1
+                self.cursor.visible = False
+                self.cursor.follow(None)
+            else:
+                if (cursor_child := self.cursor_block_child) is not None:
+                    self.call_after_refresh(self.cursor.follow, cursor_child)
+                    self.call_after_refresh(
+                        self.window.scroll_to_center,
+                        cursor_child,
+                        animate=False,
+                        immediate=True,
+                    )
+                else:
+                    self.cursor_offset = -1
+                    self.cursor.visible = False
+                    self.cursor.follow(None)
+
+        if (low_mark == 0 and self.cursor_offset == -1) or self._is_following_bottom:
+            self.call_later(self.window.anchor)
 
     async def new_terminal(self) -> Terminal:
         """Create a new interactive Terminal.
@@ -1891,6 +1969,8 @@ class Conversation(containers.Vertical):
             self.cursor.visible = False
         if scroll_end:
             self.window.scroll_end()
+        if reset_cursor or scroll_end:
+            self.call_after_refresh(self.check_prune)
         self.prompt.focus()
 
     async def action_select_block(self) -> None:
@@ -2002,10 +2082,12 @@ class Conversation(containers.Vertical):
             )
         else:
             self.cursor.visible = False
-            self.window.anchor(False)
+            if not self.window.is_anchored:
+                self.window.anchor()
             self.window.scroll_end(duration=2 / 10)
             self.cursor.follow(None)
             self.prompt.focus()
+            self.call_after_refresh(self.check_prune)
         self.refresh_bindings()
 
     async def slash_command(self, text: str) -> bool:
@@ -2043,6 +2125,8 @@ class Conversation(containers.Vertical):
                 )
                 return True
             await self.prune_window(line_count, line_count)
+            if self.cursor_offset == -1:
+                self.call_later(self.window.anchor)
             return True
         elif command == "toad:rename":
             name = parameters.strip()
