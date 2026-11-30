@@ -14,11 +14,13 @@ from pathlib import Path
 import pytest
 from watchdog.events import FileCreatedEvent, FileMovedEvent
 
+from toad.acp.agent import generate_datetime_filename
 from toad import directory_watcher, log_writer, paths, stall_watchdog
 from toad.directory_watcher import DirectoryWatcher
 from toad.log_writer import LogWriter, redact, remove_old_logs
 from toad.stall_watchdog import StallWatchdog, describe
 
+from test_ui_approval_safety import Target, make_agent
 from test_ui_contract import drive
 from test_ui_contract import project  # noqa: F401
 from ui_support import make_app, wait_for
@@ -62,6 +64,65 @@ def test_log_rotates(tmp_path, monkeypatch):
     older = tmp_path / "log.txt.1"
     assert sorted(tmp_path.iterdir()) == [log.path, older]
     assert older.stat().st_size < 700 and log.path.stat().st_size < 700
+
+
+def test_rotated_log_is_private(tmp_path, monkeypatch):
+    monkeypatch.setattr(log_writer, "MAX_BYTES", 10)
+    path = tmp_path / "log.txt"
+    path.write_text("x" * 20)
+    path.chmod(0o644)
+    log = LogWriter(path)
+    log.write("line")
+    finish(log)
+    older = tmp_path / "log.txt.1"
+    assert older.read_text() == "x" * 20
+    assert stat.S_IMODE(older.stat().st_mode) == 0o600
+
+
+def test_log_named_by_the_user_replaces_no_other_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(log_writer, "MAX_BYTES", 10)
+    monkeypatch.setenv("TOAD_LOG", str(tmp_path / "run"))
+    (tmp_path / "run.1").write_text("mine")
+    agent = make_agent(tmp_path, Target())
+    for _ in range(3):
+        agent.log("a line over the limit")
+    assert len(finish(agent._log_writer)) == 3
+    assert (tmp_path / "run.1").read_text() == "mine"
+
+
+def test_waiting_text_is_limited(tmp_path, monkeypatch):
+    monkeypatch.setattr(log_writer, "MAX_PENDING_SIZE", 1000)
+    release = threading.Event()
+    write = LogWriter._write
+
+    def slow(self, line: str) -> None:
+        release.wait(10)
+        write(self, line)
+
+    monkeypatch.setattr(LogWriter, "_write", slow)
+    log = LogWriter(tmp_path / "log.txt")
+    for size in (2000, 10, 10):
+        log.write("x" * size)
+    release.set()
+    lines = finish(log)
+    assert len(lines) == 2
+    assert lines[0].endswith("x" * 2000)
+    assert re.match(r"\d{4}-.* \[log\] 2 lines dropped$", lines[1])
+    assert (log._pending, log._pending_size) == (0, 0)
+
+
+def test_an_error_does_not_end_the_log(tmp_path, monkeypatch):
+    def fail(line: str) -> str:
+        if "bad" in line:
+            raise MemoryError
+        return line
+
+    monkeypatch.setattr(log_writer, "redact", fail)
+    log = LogWriter(tmp_path / "log.txt")
+    log.write("bad")
+    log.write("good")
+    (line,) = finish(log)
+    assert line.endswith(" good")
 
 
 def test_slow_disk_does_not_block_and_drops_are_counted(tmp_path, monkeypatch):
@@ -109,20 +170,23 @@ def test_account_fields_are_redacted():
 
 def test_old_logs_are_removed(tmp_path):
     old = time.time() - 15 * 24 * 60 * 60
-    for name in ("old.txt", "old.txt.1", "new.txt", "old.png"):
-        path = tmp_path / name
-        path.write_text("")
-        if name.startswith("old"):
+    logs = [generate_datetime_filename(name, ".txt") for name in ("Claude Code", "new")]
+    logs.append(f"{logs[0]}.1")
+    directory = tmp_path / generate_datetime_filename("directory", ".txt")
+    directory.mkdir()
+    for name in (*logs, "notes.txt", "notes.txt.1"):
+        (tmp_path / name).write_text("")
+    for path in tmp_path.iterdir():
+        if path.name != logs[1]:
             os.utime(path, (old, old))
-    (tmp_path / "directory.txt").mkdir()
-    os.utime(tmp_path / "directory.txt", (old, old))
     remove_old_logs(tmp_path)
     remove_old_logs(tmp_path / "missing")
-    assert sorted(path.name for path in tmp_path.iterdir()) == [
-        "directory.txt",
-        "new.txt",
-        "old.png",
-    ]
+    assert {path.name for path in tmp_path.iterdir()} == {
+        logs[1],
+        directory.name,
+        "notes.txt",
+        "notes.txt.1",
+    }
 
 
 def test_stall_is_recorded_with_names_only(tmp_path):
@@ -176,8 +240,7 @@ def test_describe_is_bounded():
 def test_app_watches_for_stalls_until_it_exits(project):
     async def steps(pilot) -> None:
         time.sleep(1.0)
-        path = paths.get_log() / "stalls.txt"
-        await wait_for(pilot, path.exists)
+        await wait_for(pilot, lambda: any(paths.get_log().glob("stalls_*.txt")))
 
     drive(make_app(project, mode=None), steps)
 

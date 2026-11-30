@@ -331,7 +331,7 @@ class Agent(AgentBase):
                 self._log_file_path.unlink(missing_ok=True)
         else:
             self._log_file_path = paths.get_log() / log_filename
-        self._log_writer = LogWriter(self._log_file_path)
+        self._log_writer = LogWriter(self._log_file_path, rotate=not log_path)
 
         self._token_usage: TokenUsage | None = None
         self._context_usage: ContextUsage | None = None
@@ -1136,7 +1136,7 @@ class Agent(AgentBase):
 
             elif isinstance(agent_data, list):
                 if not all(isinstance(datum, dict) for datum in agent_data):
-                    self.log(f"[error] Agent sent invalid data: {agent_data!r}")
+                    self.log("[error] Agent sent invalid data")
                     return
                 if all(
                     isinstance(datum, dict)
@@ -1153,7 +1153,7 @@ class Agent(AgentBase):
                     return
 
             if not isinstance(agent_data, dict):
-                self.log(f"[error] Invalid JSON from agent {agent_data!r}")
+                self.log("[error] Invalid JSON from agent")
                 return
 
             # By this point we know it is a JSON RPC call

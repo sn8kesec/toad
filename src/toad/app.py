@@ -680,7 +680,10 @@ class ToadApp(App, inherit_bindings=False):
         return session_details
 
     async def on_mount(self) -> None:
-        self._stall_watchdog = StallWatchdog(LogWriter(paths.get_log() / "stalls.txt"))
+        from textual._files import generate_datetime_filename
+
+        filename = generate_datetime_filename("stalls", ".txt")
+        self._stall_watchdog = StallWatchdog(LogWriter(paths.get_log() / filename))
         self._stall_watchdog.start()
         # An id for usage data is made only if that is turned on
         self.capture_event("toad-run")

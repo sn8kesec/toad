@@ -77,7 +77,8 @@ class StallWatchdog:
                 or now - last_report < REPORT_INTERVAL_SECONDS
             ):
                 continue
-            frame = sys._current_frames().get(self._loop_thread_id)
             stalled_beat = beat
             last_report = now
-            self._log.write(f"[stall] {describe(frame)}")
+            # No reference to the frame is kept, as it holds the text of the session
+            names = describe(sys._current_frames().get(self._loop_thread_id))
+            self._log.write(f"[stall] {names}")
