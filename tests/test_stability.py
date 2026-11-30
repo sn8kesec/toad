@@ -55,8 +55,15 @@ FAULTS = [
 
 # Cases whose fault is fixed. The rest are expected failures until their fix.
 FIXED = {
+    "agent_fail_markup",
+    "rename_markup",
+    "late_session_update",
     "permission_dropped",
+    "unlisted_mode",
+    "command_without_description",
+    "tab_open_quote",
     "no_options",
+    "damaged_history",
     "double_enter",
     "typing_answers_permission",
 }

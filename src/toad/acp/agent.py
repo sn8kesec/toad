@@ -649,7 +649,7 @@ class Agent(AgentBase):
             fail_details = (await process.stderr.read()).decode("utf-8", "replace")
             self.post_message(
                 AgentFail(
-                    f"Agent returned a failure code: [b]{process.returncode}",
+                    f"Agent returned a failure code: {process.returncode}",
                     details=fail_details,
                 )
             )

@@ -178,13 +178,15 @@ class MainScreen(ToadScreen, can_focus=False):
     @on(acp_messages.Plan)
     async def on_acp_plan(self, message: acp_messages.Plan):
         message.stop()
+        # A plan from the agent is data. A bad entry is skipped.
         entries = [
             Plan.Entry(
-                Content(entry["content"]),
+                Content(str(entry.get("content", ""))),
                 entry.get("priority", "medium"),
                 entry.get("status", "pending"),
             )
             for entry in message.entries
+            if isinstance(entry, dict)
         ]
         self.query_one("SideBar Plan", Plan).entries = entries
 

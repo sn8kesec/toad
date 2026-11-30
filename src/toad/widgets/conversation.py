@@ -4,7 +4,8 @@ from asyncio import Future
 import asyncio
 
 from contextlib import suppress
-from functools import partial
+from functools import partial, wraps
+import inspect
 from itertools import filterfalse
 from operator import attrgetter
 from typing import TYPE_CHECKING, Literal
@@ -151,6 +152,31 @@ $AGENT has refused to continue.
 
 Need help? Ask on {HELP_URL}
 """
+
+
+def guarded(handler):
+    """Keep one bad message from the agent from closing the app.
+
+    An unexpected error is logged and shown once as a note. If the message
+    carries a future, the future gets the error, so the agent is answered.
+    Cancellation is not caught.
+    """
+
+    @wraps(handler)
+    async def guard(self: "Conversation", message, *args, **kwargs):
+        try:
+            result = handler(self, message, *args, **kwargs)
+            if inspect.isawaitable(result):
+                result = await result
+            return result
+        except Exception as error:
+            log.error(f"{handler.__name__} failed: {error!r}")
+            future = getattr(message, "result_future", None)
+            if future is not None and not future.done():
+                future.set_exception(error)
+            await self.report_error(handler.__name__, error)
+
+    return guard
 
 
 class Loading(Static):
@@ -411,6 +437,8 @@ class Conversation(containers.Vertical):
         """Is the turn being cancelled? Requests that arrive now are cancelled too."""
         self._prompt_pending = False
         """Has a prompt been accepted that the agent has not finished with?"""
+        self._reported_errors: set[tuple[str, str]] = set()
+        """Unexpected errors already shown, so each is shown once."""
 
     def update_title(self) -> None:
         """Update the screen title."""
@@ -787,24 +815,31 @@ class Conversation(containers.Vertical):
         self._prompt_pending = False
         self.agent_ready = True
         self._agent_fail = True
-        self.notify(message.message, title="Agent failure", severity="error", timeout=5)
+        self.notify(
+            message.message,
+            title="Agent failure",
+            severity="error",
+            timeout=5,
+            markup=False,
+        )
 
         if self._agent_data is not None:
+            # The kind of failure only. Its text can hold paths and code.
             self.app.capture_event(
                 "agent-session-error",
                 agent=self._agent_data["identity"],
-                message=message.message,
-                details=message.details,
+                help=message.help,
             )
 
+        # The agent's text is shown as it is, never parsed as markup
         if message.message:
             error = Content.assemble(
-                Content.from_markup(message.message).stylize("$text-error"),
+                Content(message.message).stylize("$text-error"),
                 " — ",
-                Content.from_markup(message.details.strip()).stylize("dim"),
+                Content(message.details.strip()).stylize("dim"),
             )
         else:
-            error = Content.from_markup(message.details.strip()).stylize("$text-error")
+            error = Content(message.details.strip()).stylize("$text-error")
         await self.post(Note(error, classes="-error"))
 
         from toad.widgets.markdown_note import MarkdownNote
@@ -824,12 +859,13 @@ class Conversation(containers.Vertical):
     def on_work_finished(self) -> None:
         self.busy_count -= 1
 
-    @work
+    @work(exit_on_error=False)
     @on(messages.ChangeMode)
     async def on_change_mode(self, event: messages.ChangeMode) -> None:
         await self.set_mode(event.mode_id)
 
     @on(acp_messages.ModeUpdate)
+    @guarded
     def on_mode_update(self, event: acp_messages.ModeUpdate) -> None:
         if (modes := self.modes) is not None:
             if (mode := modes.get(event.current_mode)) is not None:
@@ -893,6 +929,10 @@ class Conversation(containers.Vertical):
                     classes="-stop-reason",
                 )
             )
+        except Exception as error:
+            # The turn ends below, with a note, instead of closing the app
+            log.error(f"send_prompt_to_agent failed: {error!r}")
+            await self.report_error("send_prompt_to_agent", error)
         finally:
             self.busy_count -= 1
             # On every way out, or the prompt would refuse input for good.
@@ -987,16 +1027,19 @@ class Conversation(containers.Vertical):
             throbber.set_class(busy > 0, "-busy")
 
     @on(acp_messages.UpdateStatusLine)
+    @guarded
     async def on_update_status_line(self, message: acp_messages.UpdateStatusLine):
         self.status = message.status_line
 
     @on(acp_messages.Update)
+    @guarded
     async def on_acp_agent_message(self, message: acp_messages.Update):
         message.stop()
         self._agent_thought = None
         await self.post_agent_response(message.text)
 
     @on(acp_messages.UserMessage)
+    @guarded
     async def on_acp_user_message(self, message: acp_messages.UserMessage):
         self._agent_thought = None
         self._agent_response = None
@@ -1004,11 +1047,13 @@ class Conversation(containers.Vertical):
         await self.post(UserInput(message.text))
 
     @on(acp_messages.Thinking)
+    @guarded
     async def on_acp_agent_thinking(self, message: acp_messages.Thinking):
         message.stop()
         await self.post_agent_thought(message.text)
 
     @on(acp_messages.RequestPermission)
+    @guarded
     async def on_acp_request_permission(self, message: acp_messages.RequestPermission):
         message.stop()
         options = [
@@ -1024,16 +1069,18 @@ class Conversation(containers.Vertical):
         self._agent_thought = None
 
     @on(acp_messages.Plan)
+    @guarded
     async def on_acp_plan(self, message: acp_messages.Plan):
         from toad.widgets.plan import Plan
 
         entries = [
             Plan.Entry(
-                Content(entry["content"]),
+                Content(str(entry.get("content", ""))),
                 entry.get("priority", "medium"),
                 entry.get("status", "pending"),
             )
             for entry in message.entries
+            if isinstance(entry, dict)
         ]
 
         if self.contents.children and isinstance(
@@ -1045,6 +1092,7 @@ class Conversation(containers.Vertical):
 
     @on(acp_messages.ToolCallUpdate)
     @on(acp_messages.ToolCall)
+    @guarded
     async def on_acp_tool_call_update(
         self, message: acp_messages.ToolCall | acp_messages.ToolCallUpdate
     ):
@@ -1068,16 +1116,25 @@ class Conversation(containers.Vertical):
                 await existing_tool_call.update_tool_call(tool_call)
 
     @on(acp_messages.AvailableCommandsUpdate)
+    @guarded
     async def on_acp_available_commands_update(
         self, message: acp_messages.AvailableCommandsUpdate
     ):
         slash_commands: list[SlashCommand] = []
         for available_command in message.commands:
-            input = available_command.get("input", {}) or {}
+            if not isinstance(available_command, dict):
+                continue
+            name = available_command.get("name")
+            if not isinstance(name, str) or not name:
+                continue
+            raw_input = available_command.get("input")
+            input = raw_input if isinstance(raw_input, dict) else {}
+            description = available_command.get("description")
+            hint = input.get("hint")
             slash_command = SlashCommand(
-                f"/{available_command['name']}",
-                available_command["description"],
-                hint=input.get("hint"),
+                f"/{name}",
+                description if isinstance(description, str) else "",
+                hint=hint if isinstance(hint, str) else None,
             )
             slash_commands.append(slash_command)
         self.agent_slash_commands = slash_commands
@@ -1137,6 +1194,7 @@ class Conversation(containers.Vertical):
 
     @work
     @on(acp_messages.CreateTerminal)
+    @guarded
     async def on_acp_create_terminal(self, message: acp_messages.CreateTerminal):
         from toad.widgets.terminal_tool import TerminalTool, Command
 
@@ -1162,23 +1220,30 @@ class Conversation(containers.Vertical):
             await terminal.start(width, height)
         except Exception as error:
             log(str(error))
-            message.result_future.set_result(False)
+            if not message.result_future.done():
+                message.result_future.set_result(False)
             return
 
         try:
             await self.post(terminal)
         except Exception:
-            message.result_future.set_result(False)
+            if not message.result_future.done():
+                message.result_future.set_result(False)
         else:
-            message.result_future.set_result(True)
+            if not message.result_future.done():
+                message.result_future.set_result(True)
 
     @on(acp_messages.KillTerminal)
+    @guarded
     async def on_acp_kill_terminal(self, message: acp_messages.KillTerminal):
         if (terminal := self.get_terminal(message.terminal_id)) is not None:
             terminal.kill()
 
     @on(acp_messages.GetTerminalState)
+    @guarded
     def on_acp_get_terminal_state(self, message: acp_messages.GetTerminalState):
+        if message.result_future.done():
+            return
         if (terminal := self.get_terminal(message.terminal_id)) is None:
             message.result_future.set_exception(
                 KeyError(f"No terminal with id {message.terminal_id!r}")
@@ -1187,6 +1252,7 @@ class Conversation(containers.Vertical):
             message.result_future.set_result(terminal.tool_state)
 
     @on(acp_messages.ReleaseTerminal)
+    @guarded
     def on_acp_terminal_release(self, message: acp_messages.ReleaseTerminal):
         if (terminal := self.get_terminal(message.terminal_id)) is not None:
             terminal.kill()
@@ -1194,16 +1260,19 @@ class Conversation(containers.Vertical):
 
     @work
     @on(acp_messages.WaitForTerminalExit)
+    @guarded
     async def on_acp_wait_for_terminal_exit(
         self, message: acp_messages.WaitForTerminalExit
     ):
         if (terminal := self.get_terminal(message.terminal_id)) is None:
-            message.result_future.set_exception(
-                KeyError(f"No terminal with id {message.terminal_id!r}")
-            )
+            if not message.result_future.done():
+                message.result_future.set_exception(
+                    KeyError(f"No terminal with id {message.terminal_id!r}")
+                )
         else:
             return_code, signal = await terminal.wait_for_exit()
-            message.result_future.set_result((return_code or 0, signal))
+            if not message.result_future.done():
+                message.result_future.set_result((return_code or 0, signal))
 
     async def set_mode(self, mode_id: str | None) -> None:
         """Set the mode give its id (if it exists).
@@ -1220,7 +1289,7 @@ class Conversation(containers.Vertical):
             self.current_mode = None
         else:
             if (error := await agent.set_mode(mode_id)) is not None:
-                self.notify(error, title="Set Mode", severity="error")
+                self.notify(error, title="Set Mode", severity="error", markup=False)
             elif (new_mode := self.modes.get(mode_id)) is not None:
                 self.current_mode = new_mode
                 self.flash(
@@ -1229,9 +1298,11 @@ class Conversation(containers.Vertical):
                 )
 
     @on(acp_messages.SetModes)
+    @guarded
     async def on_acp_set_modes(self, message: acp_messages.SetModes):
         self.modes = message.modes
-        self.current_mode = self.modes[message.current_mode]
+        # The agent may name a current mode it did not list
+        self.current_mode = self.modes.get(message.current_mode)
 
     @on(messages.HistoryMove)
     async def on_history_move(self, message: messages.HistoryMove) -> None:
@@ -1393,6 +1464,20 @@ class Conversation(containers.Vertical):
                 resolve,
             )
         )
+
+    async def report_error(self, where: str, error: BaseException) -> None:
+        """Show an unexpected error once, as a note in the conversation."""
+        key = (where, type(error).__name__)
+        if key in self._reported_errors:
+            return
+        self._reported_errors.add(key)
+        note = Content.assemble(
+            ("Toad could not handle a message from the agent", "$text-error"),
+            f" ({type(error).__name__} in {where}). ",
+            ("The session goes on; details are in the log.", "dim"),
+        )
+        with suppress(Exception):
+            await self.post(Note(note, classes="-error"))
 
     def _cancel_request(self, ask_id: int) -> None:
         with suppress(NoMatches):
@@ -1861,7 +1946,7 @@ class Conversation(containers.Vertical):
                 cursor_block.block_cursor_down()
         self.refresh_block_cursor()
 
-    @work
+    @work(exit_on_error=False)
     async def action_cancel(self) -> None:
         """Ask the agent to stop its turn. The turn ends when the agent says so."""
         if (agent := self.agent) is None:
@@ -2057,7 +2142,10 @@ class Conversation(containers.Vertical):
             if self.agent is not None:
                 await self.agent.set_session_name(name)
                 self.post_message(messages.SessionUpdate(name=name))
-                self.flash(f"Renamed session to [b]'{name}'", style="success")
+                self.flash(
+                    Content.from_markup("Renamed session to [b]'$name'", name=name),
+                    style="success",
+                )
             return True
         elif command == "toad:session-close":
             self._cancelling = True

@@ -342,7 +342,11 @@ See on-screen instructions for details.
         _cursor_row, cursor_column = prompt.prompt_text_area.selection.end
         pre_complete = self.text[:cursor_column]
         post_complete = self.text[cursor_column:]
-        shlex_tokens = shlex.split(pre_complete)
+        try:
+            shlex_tokens = shlex.split(pre_complete)
+        except ValueError:
+            # An unclosed quote. There is nothing to complete yet.
+            return
         if not shlex_tokens:
             return
 
