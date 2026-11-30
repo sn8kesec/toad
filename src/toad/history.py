@@ -59,13 +59,24 @@ class History:
             """
             try:
                 self.path.touch(exist_ok=True)
-                with self.path.open("r") as history_file:
-                    self._lines = history_file.readlines()
+                with self.path.open("r", errors="replace") as history_file:
+                    lines = history_file.readlines()
 
+                # A damaged line, such as one cut short by a crash, is skipped
+                self._lines = []
                 inputs: list[str] = []
-                for line in self._lines:
-                    if (input := json.loads(line).get("input")) is not None:
-                        inputs.append(input.split(" ", 1)[0])
+                for line in lines:
+                    try:
+                        entry = json.loads(line)
+                    except ValueError:
+                        # Catches JSONDecodeError and oversized JSON integers (>4300 digits in Python 3.14).
+                        continue
+                    if not isinstance(entry, dict):
+                        continue
+                    if not isinstance(input := entry.get("input"), str):
+                        continue
+                    self._lines.append(line)
+                    inputs.append(input.split(" ", 1)[0])
                 self.complete.add_words(inputs)
             except Exception:
                 return False
@@ -102,7 +113,14 @@ class History:
             line = json.dumps(history_entry)
             self._lines.append(line)
             try:
-                with self.path.open("a") as history_file:
+                needs_newline = False
+                if self.path.exists() and self.path.stat().st_size > 0:
+                    with self.path.open("rb") as existing:
+                        existing.seek(-1, 2)
+                        needs_newline = existing.read(1) != b"\n"
+                with self.path.open("a", encoding="utf-8") as history_file:
+                    if needs_newline:
+                        history_file.write("\n")
                     history_file.write(f"{line}\n")
             except Exception:
                 return False

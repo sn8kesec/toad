@@ -604,7 +604,7 @@ class ToadApp(App, inherit_bindings=False):
             try:
                 atomic.write(path, self.settings.json)
             except Exception as error:
-                self.notify(str(error), title="Settings", severity="error")
+                self.notify(str(error), title="Settings", severity="error", markup=False)
             else:
                 self.settings.up_to_date()
 
@@ -651,7 +651,11 @@ class ToadApp(App, inherit_bindings=False):
             settings_path.write_text(
                 json.dumps(settings, indent=4, separators=(", ", ": ")), "utf-8"
             )
-            self.notify(f"Wrote default settings to {settings_path}", title="Settings")
+            self.notify(
+                f"Wrote default settings to {settings_path}",
+                title="Settings",
+                markup=False,
+            )
         self.ansi_theme_dark = DRACULA_TERMINAL_THEME
         self._settings = settings
         self.settings.set_all()

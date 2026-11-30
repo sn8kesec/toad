@@ -83,6 +83,33 @@ class Plan(containers.Grid):
         "medium": pill("M", "$warning-muted", "$text-warning"),
         "low": pill("L", "$primary-muted", "$text-primary"),
     }
+    STATUSES = frozenset({"pending", "in_progress", "completed"})
+
+    @classmethod
+    def entries_from_acp(cls, raw_entries: object) -> list[Plan.Entry] | None:
+        """Build Plan entries from an ACP payload, skipping malformed items."""
+        if not isinstance(raw_entries, (list, tuple)):
+            return None
+        entries: list[Plan.Entry] = []
+        for entry in raw_entries:
+            if not isinstance(entry, dict):
+                continue
+            raw_content = entry.get("content")
+            content = "" if raw_content is None else str(raw_content)
+            raw_priority = entry.get("priority")
+            priority = (
+                raw_priority
+                if isinstance(raw_priority, str) and raw_priority in cls.PRIORITIES
+                else "medium"
+            )
+            raw_status = entry.get("status")
+            status = (
+                raw_status
+                if isinstance(raw_status, str) and raw_status in cls.STATUSES
+                else "pending"
+            )
+            entries.append(cls.Entry(Content(content), priority, status))
+        return entries
 
     def __init__(
         self,

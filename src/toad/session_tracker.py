@@ -66,8 +66,10 @@ class SessionTracker:
         subtitle: str | None = None,
         path: str | None = None,
         state: SessionState | None = None,
-    ) -> SessionDetails:
-        session_details = self.sessions[mode_name]
+    ) -> SessionDetails | None:
+        if (session_details := self.sessions.get(mode_name)) is None:
+            # The session has closed. A late update from it is dropped.
+            return None
         if title is not None:
             session_details.title = title
         if subtitle is not None:
