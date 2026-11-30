@@ -13,6 +13,7 @@ from textual.widgets import Collapsible, Footer, Static
 
 from toad.acp import messages as acp_messages
 from toad import messages
+from toad.agent import AgentFail
 from toad.session_tracker import SessionDetails
 from toad.ui_tokens import TEXT_CONTRAST, contrast_ratio
 from toad.widgets.agent_response import AgentResponse
@@ -684,7 +685,8 @@ def test_submit_drops_a_stale_block_cursor(project):
     )
 
 
-def test_unfinished_tool_can_be_cleared_after_the_turn(project):
+@pytest.mark.parametrize("end", ["turn_over", "agent_fail"])
+def test_unfinished_tool_can_be_cleared_after_the_turn(project, end):
     async def steps(pilot) -> None:
         conversation = pilot.app.screen.conversation
         pending = await conversation.post(tool_call("pending"))
@@ -692,11 +694,40 @@ def test_unfinished_tool_can_be_cleared_after_the_turn(project):
         await conversation.slash_command("/toad:clear")
         await pilot.pause(0.2)
         assert pending.is_attached
-        conversation.turn = "client"
+        if end == "turn_over":
+            await conversation.agent_turn_over("cancelled")
+        else:
+            await conversation.on_agent_fail(AgentFail("gone"))
+        # A later turn does not protect it again
+        conversation.turn = "agent"
         await conversation.slash_command("/toad:clear")
         await wait_for(pilot, lambda: not pending.is_attached)
 
     drive(make_app(project, mode=None), steps)
+
+
+def test_clear_keeps_the_block_being_read_in_place(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        window = conversation.window
+        blocks = [
+            await conversation.post(
+                AgentResponse("\n\n".join(f"{block}-{index}" for index in range(20)))
+            )
+            for block in range(4)
+        ]
+        await wait_for(pilot, lambda: window.max_scroll_y > 100)
+        await wait_for(pilot, lambda: window.scroll_y == window.max_scroll_y)
+        target = blocks[2].virtual_region.y + 3
+        window.scroll_to(y=target, animate=False)
+        await wait_for(pilot, lambda: window.scroll_y == target)
+        top = blocks[2].region.y
+        assert await conversation.slash_command("/toad:clear 60")
+        await wait_for(pilot, lambda: not blocks[0].is_attached)
+        await pilot.pause(0.3)
+        assert blocks[2].region.y == top
+
+    drive(make_app(project, mode=None), steps, (80, 24))
 
 
 def test_automatic_expand_follows_the_status(project):

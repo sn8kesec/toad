@@ -812,6 +812,7 @@ class Conversation(containers.Vertical):
     @on(AgentFail)
     async def on_agent_fail(self, message: AgentFail) -> None:
         self.prompt.cancel_requests()
+        self._abandon_tool_calls()
         self._prompt_pending = False
         self.agent_ready = True
         self._agent_fail = True
@@ -909,6 +910,8 @@ class Conversation(containers.Vertical):
         self.busy_count += 1
         try:
             self.turn = "agent"
+            # Calls replayed from an earlier session
+            self._abandon_tool_calls()
             stop_reason = await self.agent.send_prompt(prompt)
         except jsonrpc.APIError as error:
             from toad.widgets.markdown_note import MarkdownNote
@@ -936,6 +939,7 @@ class Conversation(containers.Vertical):
             stop_reason: The stop reason returned from the Agent, or `None`.
         """
         self.turn = "client"
+        self._abandon_tool_calls()
         self._prompt_pending = False
         # A request the agent left open cannot be answered after its turn
         self.prompt.cancel_requests()
@@ -1696,6 +1700,13 @@ class Conversation(containers.Vertical):
         self.call_after_refresh(self.check_prune)
         return widget
 
+    def _abandon_tool_calls(self) -> None:
+        """Give up on tool calls that have no result, which allows pruning them."""
+        from toad.widgets.tool_call import ToolCall
+
+        for tool_call in self.contents.query_children(ToolCall):
+            tool_call.abandoned = True
+
     def _reset_block_cursor(self) -> None:
         self.cursor_offset = -1
         self.cursor.visible = False
@@ -1740,12 +1751,10 @@ class Conversation(containers.Vertical):
         prune_children: list[Widget] = []
 
         def is_running_tool(widget: Widget) -> bool:
-            if self.turn == "client":
-                # The turn is over, so a call without a result never gets one
-                return False
             if isinstance(widget, TerminalTool):
-                return not widget.released
-            return isinstance(widget, ToolCall) and (
+                # The agent may ask for a terminal's output after its turn
+                return not widget.released and not self._agent_fail
+            return isinstance(widget, ToolCall) and not widget.abandoned and (
                 widget.tool_call is None
                 or widget.tool_call.get("status") in (None, "pending", "in_progress")
             )
@@ -1786,9 +1795,20 @@ class Conversation(containers.Vertical):
         following = self._is_following_bottom
         cursor_block = self.cursor_block
         if cursor_block is None or cursor_block in prune_children:
-            self.cursor_offset = -1
-            self.cursor.visible = False
-            self.cursor.follow(None)
+            self._reset_block_cursor()
+        reading: Widget | None = None
+        if low_mark and not following and cursor_block is None:
+            # Keep the block a scrolled up reader sees in its place
+            reading = next(
+                (
+                    child
+                    for child in contents.displayed_children
+                    if child not in prune_children
+                    and child.virtual_region.bottom > self.window.scroll_y
+                ),
+                None,
+            )
+        reading_y = 0 if reading is None else reading.virtual_region.y
         contents.refresh(layout=True)
 
         await contents.remove_children(prune_children)
@@ -1797,9 +1817,7 @@ class Conversation(containers.Vertical):
             try:
                 self.cursor_offset = contents.displayed_children.index(cursor_block)
             except ValueError:
-                self.cursor_offset = -1
-                self.cursor.visible = False
-                self.cursor.follow(None)
+                self._reset_block_cursor()
             else:
                 if (cursor_child := self.cursor_block_child) is not None:
                     self.call_after_refresh(self.cursor.follow, cursor_child)
@@ -1810,12 +1828,21 @@ class Conversation(containers.Vertical):
                         immediate=True,
                     )
                 else:
-                    self.cursor_offset = -1
-                    self.cursor.visible = False
-                    self.cursor.follow(None)
+                    self._reset_block_cursor()
 
         if following:
             self.call_later(self.window.anchor)
+        elif reading is not None:
+            scroll_y = self.window.scroll_y
+
+            def keep_reading() -> None:
+                if reading.is_attached:
+                    moved = reading.virtual_region.y - reading_y
+                    self.window.scroll_to(
+                        y=scroll_y + moved, animate=False, immediate=True
+                    )
+
+            self.call_after_refresh(keep_reading)
         return True
 
     async def new_terminal(self) -> Terminal:
@@ -2142,7 +2169,7 @@ class Conversation(containers.Vertical):
                     severity="error",
                 )
                 return True
-            if await self.prune_window(line_count, line_count):
+            if await self.prune_window(line_count, line_count) and not line_count:
                 self.call_later(self.window.anchor)
             return True
         elif command == "toad:rename":

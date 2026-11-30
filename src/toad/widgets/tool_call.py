@@ -140,6 +140,8 @@ class ToolCall(containers.VerticalGroup):
     ) -> None:
         self._auto_expanding = False
         self._manual_expand = False
+        self.abandoned = False
+        """Did the turn end with no result, so that none will come?"""
         self.set_reactive(ToolCall.tool_call, tool_call)
         super().__init__(id=id, classes=classes)
 
