@@ -55,6 +55,8 @@ def test_malformed_plan_and_commands_are_skipped(project):
         # Non-iterable entries must not crash Conversation or MainScreen.
         conversation.post_message(acp_messages.Plan(None))
         await pilot.pause(0.1)
+        assert pilot.app.screen.query_one("SideBar Plan", Plan).entries == []
+        assert list(conversation.contents.query(Plan)) == []
 
         conversation.post_message(
             acp_messages.Plan(
@@ -100,6 +102,109 @@ def test_malformed_plan_and_commands_are_skipped(project):
         )
         assert ok_cmd.help == ""
         assert ok_cmd.hint is None
+
+    app = make_app(project, mode=None)
+    drive(app, steps)
+
+
+def test_malformed_plan_preserves_active_plan_and_empty_list_clears(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        await wait_for(pilot, lambda: conversation.prompt.has_focus_within)
+
+        sidebar_plan = pilot.app.screen.query_one("SideBar Plan", Plan)
+
+        # 1. Establish a valid active plan in both SideBar and Conversation.
+        conversation.post_message(
+            acp_messages.Plan(
+                [
+                    {"content": "Step 1", "priority": "high", "status": "in_progress"},
+                    {"content": "Step 2", "priority": "low", "status": "completed"},
+                ]
+            )
+        )
+        await wait_for(
+            pilot,
+            lambda: (
+                sidebar_plan.entries is not None
+                and len(sidebar_plan.entries) == 2
+                and len(conversation.contents.query(Plan)) == 1
+                and conversation.contents.query_one(Plan).entries is not None
+                and len(conversation.contents.query_one(Plan).entries) == 2
+            ),
+        )
+        conversation_plan = conversation.contents.query_one(Plan)
+        assert sidebar_plan.visible
+        assert not sidebar_plan.query(".-no-plan")
+        assert not conversation_plan.query(".-no-plan")
+
+        # 2. Adjacent Plan (children[-1]): malformed payloads keep active plans.
+        for bad_entries in (None, {"content": "bad"}, "not-a-list", 123):
+            conversation.post_message(acp_messages.Plan(bad_entries))
+        await pilot.pause(0.1)
+
+        assert sidebar_plan.entries is not None
+        assert [str(entry.content) for entry in sidebar_plan.entries] == [
+            "Step 1",
+            "Step 2",
+        ]
+        assert len(conversation.contents.query(Plan)) == 1
+        assert conversation_plan.entries is not None
+        assert [str(entry.content) for entry in conversation_plan.entries] == [
+            "Step 1",
+            "Step 2",
+        ]
+        assert not sidebar_plan.query(".-no-plan")
+        assert not conversation_plan.query(".-no-plan")
+        assert not conversation.query("Note.-error")
+
+        # 3. Explicit empty list updates/clears both views legitimately.
+        conversation.post_message(acp_messages.Plan([]))
+        await wait_for(
+            pilot,
+            lambda: sidebar_plan.entries == [] and conversation_plan.entries == [],
+        )
+        await pilot.pause(0.1)
+
+        assert len(conversation.contents.query(Plan)) == 1
+        assert len(sidebar_plan.query(".-no-plan")) == 1
+        assert len(conversation_plan.query(".-no-plan")) == 1
+
+        # 4. Non-adjacent Plan (another widget follows): malformed payloads
+        # neither wipe SideBar/inline Plan nor append a spurious Plan([]).
+        conversation.post_message(
+            acp_messages.Plan(
+                [{"content": "Step 3", "priority": "medium", "status": "pending"}]
+            )
+        )
+        await wait_for(
+            pilot,
+            lambda: (
+                sidebar_plan.entries is not None
+                and [str(entry.content) for entry in sidebar_plan.entries] == ["Step 3"]
+                and conversation_plan.entries is not None
+                and [str(entry.content) for entry in conversation_plan.entries]
+                == ["Step 3"]
+            ),
+        )
+        conversation.post_message(acp_messages.UserMessage("user", "Follow-up"))
+        await wait_for(
+            pilot,
+            lambda: bool(conversation.contents.children)
+            and not isinstance(conversation.contents.children[-1], Plan),
+        )
+        for bad_entries in (None, {"content": "bad"}, "not-a-list"):
+            conversation.post_message(acp_messages.Plan(bad_entries))
+        await pilot.pause(0.1)
+
+        assert len(conversation.contents.query(Plan)) == 1
+        assert sidebar_plan.entries is not None
+        assert [str(entry.content) for entry in sidebar_plan.entries] == ["Step 3"]
+        assert conversation_plan.entries is not None
+        assert [str(entry.content) for entry in conversation_plan.entries] == ["Step 3"]
+        assert not sidebar_plan.query(".-no-plan")
+        assert not conversation_plan.query(".-no-plan")
+        assert not conversation.query("Note.-error")
 
     app = make_app(project, mode=None)
     drive(app, steps)

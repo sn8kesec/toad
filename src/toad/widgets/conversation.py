@@ -1073,7 +1073,8 @@ class Conversation(containers.Vertical):
     async def on_acp_plan(self, message: acp_messages.Plan):
         from toad.widgets.plan import Plan
 
-        entries = Plan.entries_from_acp(message.entries)
+        if (entries := Plan.entries_from_acp(message.entries)) is None:
+            return
 
         if self.contents.children and isinstance(
             (current_plan := self.contents.children[-1]), Plan

@@ -86,10 +86,10 @@ class Plan(containers.Grid):
     STATUSES = frozenset({"pending", "in_progress", "completed"})
 
     @classmethod
-    def entries_from_acp(cls, raw_entries: object) -> list[Plan.Entry]:
+    def entries_from_acp(cls, raw_entries: object) -> list[Plan.Entry] | None:
         """Build Plan entries from an ACP payload, skipping malformed items."""
         if not isinstance(raw_entries, (list, tuple)):
-            return []
+            return None
         entries: list[Plan.Entry] = []
         for entry in raw_entries:
             if not isinstance(entry, dict):

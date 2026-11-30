@@ -178,7 +178,8 @@ class MainScreen(ToadScreen, can_focus=False):
     @on(acp_messages.Plan)
     async def on_acp_plan(self, message: acp_messages.Plan):
         message.stop()
-        entries = Plan.entries_from_acp(message.entries)
+        if (entries := Plan.entries_from_acp(message.entries)) is None:
+            return
         self.query_one("SideBar Plan", Plan).entries = entries
 
     @on(messages.SessionUpdate)
