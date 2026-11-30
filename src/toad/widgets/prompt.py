@@ -488,6 +488,9 @@ class Prompt(containers.VerticalGroup):
         super().__init__(name=name, id=id, classes=classes, disabled=disabled)
         self.ask_queue: list[Ask] = []
         self.complete_callback = complete_callback
+        self._path_refresh_token: int = 0
+        self._paths_stale = False
+        """Did files change while the path search was open?"""
 
     @property
     def text(self) -> str:
@@ -510,10 +513,23 @@ class Prompt(containers.VerticalGroup):
             self.query_one(ModeInfo).with_tooltip(tooltip).update(mode.name)
         self.watch_modes(self.modes)
 
-    async def watch_project_path(self, old_path: Path, new_path: Path) -> None:
-        """Initial refresh of paths."""
-        if old_path != new_path:
-            self.call_later(self.path_search.refresh_paths)
+    def watch_project_path(self, old_path: Path, new_path: Path) -> None:
+        """Invalidate paths when project path changes; refresh only if open."""
+        if old_path != new_path and self.is_mounted:
+            self.path_search.invalidate()
+            self._path_refresh_token += 1
+            if self.show_path_search:
+                token = self._path_refresh_token
+                self.call_later(self._refresh_path_search_if_current, token)
+
+    def _refresh_path_search_if_current(self, token: int) -> None:
+        if (
+            self.is_mounted
+            and self.show_path_search
+            and token == self._path_refresh_token
+            and not self.path_search.loaded
+        ):
+            self.path_search.refresh_paths()
 
     def ask(self, ask: Ask) -> None:
         """Show a request above the text prompt, or queue it behind the one on display.
@@ -760,15 +776,36 @@ class Prompt(containers.VerticalGroup):
         )
 
     def watch_show_path_search(self, show: bool) -> None:
+        self._path_refresh_token += 1
         self.prompt_text_area.suggestion = ""
+        if show:
+            if not self.path_search.loaded:
+                self.path_search.refresh_paths()
+        else:
+            self.path_search.cancel_refresh()
+            if self._paths_stale:
+                self.path_search.invalidate()
+            self._paths_stale = False
 
     def watch_show_slash_complete(self, show: bool) -> None:
         if show:
             self.slash_complete.focus()
 
+    def files_changed(self) -> None:
+        """Called when files change, so the next open of the search scans again."""
+        if self.show_path_search:
+            # A burst of changes would restart an open search over and over
+            self._paths_stale = True
+        else:
+            self.path_search.invalidate()
+
     def project_directory_updated(self) -> None:
-        """Called when there is may be new files"""
-        self.path_search.refresh_paths()
+        """Called when there may be new files."""
+        self._path_refresh_token += 1
+        if self.show_path_search:
+            self.path_search.refresh_paths()
+        else:
+            self.path_search.invalidate()
 
     @on(PromptTextArea.RequestShellMode)
     def on_request_shell_mode(self, event: PromptTextArea.RequestShellMode):
@@ -791,8 +828,8 @@ class Prompt(containers.VerticalGroup):
     def on_invoke_file_search(self, event: InvokeFileSearch) -> None:
         event.stop()
         if not self.shell_mode:
-            self.show_path_search = True
             self.path_search.reset()
+            self.show_path_search = True
 
     @on(InvokeSlashComplete)
     def on_invoke_slash_complete(self, event: InvokeSlashComplete) -> None:

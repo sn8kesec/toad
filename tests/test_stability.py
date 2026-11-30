@@ -66,6 +66,8 @@ FIXED = {
     "damaged_history",
     "double_enter",
     "typing_answers_permission",
+    "scan_at_launch",
+    "scan_ignores_cancel",
 }
 
 TIMEOUT = 60
