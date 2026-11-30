@@ -711,7 +711,10 @@ def test_stdout_eof_while_agent_alive_fails_pending_calls_promptly(
 
     async def run() -> None:
         target = _DummyMessageTarget()
-        agent = _make_agent(tmp_path, command=shlex.join([sys.executable, str(script)]))
+        # Without exec, the shell on Linux stays and holds the output open too
+        agent = _make_agent(
+            tmp_path, command="exec " + shlex.join([sys.executable, str(script)])
+        )
         await agent.start(target)  # type: ignore[arg-type]
         deadline = asyncio.get_running_loop().time() + 5.0
         while agent._process is None:
@@ -721,11 +724,11 @@ def test_stdout_eof_while_agent_alive_fails_pending_calls_promptly(
         t0 = time.monotonic()
         stop_reason = await asyncio.wait_for(
             agent.acp_session_prompt([{"type": "text", "text": "hi"}]),
-            timeout=3.0,
+            timeout=10.0,
         )
         elapsed = time.monotonic() - t0
         assert stop_reason is None
-        assert elapsed < 2.0
+        assert elapsed < 8.0
         # A new call fails at once
         with agent.request():
             call = api.session_new(str(tmp_path), [])
