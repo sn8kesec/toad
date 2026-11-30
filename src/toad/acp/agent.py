@@ -32,6 +32,7 @@ from toad import paths
 from toad import constants
 from toad.answer import Answer
 from toad.display_path import visible
+from toad.log_writer import LogWriter, remove_old_logs
 
 PROTOCOL_VERSION = 1
 MAX_LINE_BYTES = 10 * 1024 * 1024
@@ -330,6 +331,7 @@ class Agent(AgentBase):
                 self._log_file_path.unlink(missing_ok=True)
         else:
             self._log_file_path = paths.get_log() / log_filename
+        self._log_writer = LogWriter(self._log_file_path)
 
         self._token_usage: TokenUsage | None = None
         self._context_usage: ContextUsage | None = None
@@ -356,30 +358,7 @@ class Agent(AgentBase):
             line: Text to be logged.
 
         """
-        if self._message_target is not None:
-            self._message_target.call_later(self._log, line)
-
-    async def _log(self, line: str) -> None:
-        """Write text to the agent log file.
-
-        Intended to be called from `log`
-
-        Args:
-            line: Text to be logged.
-        """
-
-        if self._message_target is None:
-            return
-
-        def write_log(log_file_path: Path, line: str):
-            """Write log in a thread."""
-            try:
-                with log_file_path.open("at") as log_file:
-                    log_file.write(f"{line.rstrip()}\n")
-            except OSError:
-                pass
-
-        await asyncio.to_thread(write_log, self._log_file_path, line)
+        self._log_writer.write(line)
 
     def get_info(self) -> Content:
         agent_name = self._agent_data["name"]
@@ -388,12 +367,13 @@ class Agent(AgentBase):
     async def start(self, message_target: MessagePump | None = None) -> None:
         """Start the agent."""
         self._message_target = message_target
-        try:
-            await asyncio.to_thread(
-                self._log_file_path.parent.mkdir, parents=True, exist_ok=True
-            )
-        except OSError:
-            pass
+
+        def prepare_logs() -> None:
+            with suppress(OSError):
+                self._log_file_path.parent.mkdir(parents=True, exist_ok=True)
+            remove_old_logs(paths.get_log())
+
+        await asyncio.to_thread(prepare_logs)
         if self._stopping:
             return
         self._agent_task = asyncio.create_task(self._run_agent())
@@ -1374,6 +1354,7 @@ class Agent(AgentBase):
             if not stopped:
                 # Cancelled, with no time to ask first
                 _signal_pgid_or_process(self._pgid, self._process, signal.SIGKILL)
+            self._log_writer.close()
 
     async def run(self) -> None:
         """The main logic of the Agent."""

@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 import rich.repr
 
@@ -19,6 +20,12 @@ from watchdog.events import (
 )
 from watchdog.observers import Observer
 from watchdog.observers.polling import PollingObserver
+
+
+DEBOUNCE_SECONDS = 0.5
+"""Changes within this time are reported once."""
+IGNORE_NAMES = {".git", "node_modules", "target", ".venv"}
+"""Directories that change often, with files the user does not pick."""
 
 
 class DirectoryChanged(Message):
@@ -164,8 +171,9 @@ class DirectoryWatcher(threading.Thread):
         self._path = path.resolve()
         self._widget = widget
         self._stop_event = threading.Event()
+        self._changed_event = threading.Event()
         self._enabled = False
-        super().__init__(name=repr(self))
+        super().__init__(name=repr(self), daemon=True)
 
     @property
     def enabled(self) -> bool:
@@ -177,7 +185,20 @@ class DirectoryWatcher(threading.Thread):
 
         Called by the _PathEventDispatcher when file system events occur.
         """
-        self._widget.post_message(DirectoryChanged())
+        if not all(
+            self._is_ignored(os.fsdecode(path))
+            for path in (event.src_path, event.dest_path)
+            if path
+        ):
+            self._changed_event.set()
+
+    def _is_ignored(self, path: str) -> bool:
+        """Is the path in a directory that is ignored?"""
+        try:
+            relative_path = Path(path).relative_to(self._path)
+        except ValueError:
+            return False
+        return not IGNORE_NAMES.isdisjoint(relative_path.parts)
 
     def __rich_repr__(self) -> rich.repr.Result:
         yield self._path
@@ -188,10 +209,16 @@ class DirectoryWatcher(threading.Thread):
             return
 
         self._enabled = True
-        self._stop_event.wait()
+        while True:
+            self._changed_event.wait()
+            if self._stop_event.wait(DEBOUNCE_SECONDS):
+                break
+            self._changed_event.clear()
+            self._widget.post_message(DirectoryChanged())
 
         _shared_observer_manager.unregister(self._path, self)
 
     def stop(self) -> None:
         """Stop the watcher."""
         self._stop_event.set()
+        self._changed_event.set()

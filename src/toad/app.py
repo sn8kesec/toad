@@ -30,6 +30,8 @@ from toad import messages
 from toad.settings_schema import SCHEMA
 from toad import paths
 from toad import atomic
+from toad.log_writer import LogWriter
+from toad.stall_watchdog import StallWatchdog
 from toad.ui_tokens import get_tokens
 from toad.session_tracker import SessionTracker, SessionDetails
 
@@ -303,6 +305,7 @@ class ToadApp(App, inherit_bindings=False):
         )
         self._session_tracker = SessionTracker(self.session_update_signal)
         self.temporary_background_screen: Screen | None = None
+        self._stall_watchdog: StallWatchdog | None = None
         self.crash_report_path: Path | None = None
         """Report of the first unhandled error, if there was one."""
         self._quit_asked_time = -60.0
@@ -677,6 +680,8 @@ class ToadApp(App, inherit_bindings=False):
         return session_details
 
     async def on_mount(self) -> None:
+        self._stall_watchdog = StallWatchdog(LogWriter(paths.get_log() / "stalls.txt"))
+        self._stall_watchdog.start()
         # An id for usage data is made only if that is turned on
         self.capture_event("toad-run")
         if mode := self._initial_mode:
@@ -687,6 +692,10 @@ class ToadApp(App, inherit_bindings=False):
         self.update_terminal_title()
         self.set_process_title()
         self.update_show_sessions()
+
+    def on_unmount(self) -> None:
+        if self._stall_watchdog is not None:
+            self._stall_watchdog.stop()
 
     @work(thread=True, exit_on_error=False)
     def set_process_title(self) -> None:
