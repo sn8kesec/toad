@@ -146,7 +146,10 @@ class Shell:
             text = f"\x1b[200~{text}\x1b[201~"
         await self.write(f"{text}\n", hide_echo=True)
 
-    def _on_task_done(self, _task: asyncio.Task[None]) -> None:
+    def _on_task_done(self, task: asyncio.Task[None]) -> None:
+        if not task.cancelled():
+            if (error := task.exception()) is not None:
+                log.error(f"Shell task failed: {error!r}")
         self.master = None
         if not self._finished:
             self._finished = True

@@ -401,15 +401,15 @@ def test_agent_stop_kills_sigterm_trapping_grandchild_when_parent_exits(
     monkeypatch.setattr(constants, "ACP_INITIALIZE", False)
 
     pid_file = tmp_path / "grandchild.pid"
-    ready_file = tmp_path / "parent.ready"
+    ready_file = tmp_path / "grandchild.ready"
     grandchild_script = tmp_path / "grandchild.py"
     parent_script = tmp_path / "parent.py"
     grandchild_script.write_text(
-        "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)",
+        f"import pathlib, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); pathlib.Path({str(ready_file)!r}).write_text('1'); time.sleep(60)",
         "utf-8",
     )
     parent_script.write_text(
-        f"import pathlib, time; pathlib.Path({str(ready_file)!r}).write_text('1'); time.sleep(60)",
+        "import time; time.sleep(60)",
         "utf-8",
     )
     command = (
@@ -431,16 +431,23 @@ def test_agent_stop_kills_sigterm_trapping_grandchild_when_parent_exits(
             await asyncio.sleep(0.05)
 
         grandchild_pid = int(pid_file.read_text().strip())
-        assert psutil.pid_exists(grandchild_pid)
+        grandchild = psutil.Process(grandchild_pid)
+        assert grandchild.is_running()
 
         t0 = time.monotonic()
         await agent.stop()
         elapsed = time.monotonic() - t0
 
-        assert elapsed < 1.5
+        assert 1.5 <= elapsed < 4.0
         assert agent._process is None
         assert not any(isinstance(msg, AgentFail) for msg in target.messages)
-        assert not psutil.pid_exists(grandchild_pid)
+        end_wait = asyncio.get_running_loop().time() + 2.0
+        while grandchild.is_running():
+            with suppress(psutil.NoSuchProcess):
+                if grandchild.status() == psutil.STATUS_ZOMBIE:
+                    break
+            assert asyncio.get_running_loop().time() < end_wait
+            await asyncio.sleep(0.05)
 
     try:
         asyncio.run(run())
@@ -550,5 +557,317 @@ def test_shell_start_same_tick_prestart_cancellation(
         assert shell._ready_event.is_set()
         assert any(isinstance(msg, ShellFinished) for msg in target.messages)
         await asyncio.wait_for(shell.send("echo hi", 80, 24), timeout=1.0)
+
+    asyncio.run(run())
+
+
+def test_agent_init_failure_posts_fail_and_never_ready(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        asyncio, "create_subprocess_shell", _REAL_CREATE_SUBPROCESS_SHELL
+    )
+    monkeypatch.setattr(Agent, "start", _REAL_AGENT_START)
+    monkeypatch.setattr(constants, "ACP_INITIALIZE", True)
+
+    # 1. Process exits during initialization
+    async def run_crash() -> None:
+        script = tmp_path / "init_crash.py"
+        script.write_text("import sys; sys.stderr.write('boom'); sys.exit(1)", "utf-8")
+        target = _DummyMessageTarget()
+        agent = _make_agent(tmp_path, command=shlex.join([sys.executable, str(script)]))
+        await agent.start(target)  # type: ignore[arg-type]
+        assert agent._agent_task is not None
+        await asyncio.wait_for(agent._agent_task, timeout=5.0)
+        assert agent._task is not None
+        await asyncio.wait_for(agent._task, timeout=2.0)
+
+        fails = [msg for msg in target.messages if isinstance(msg, AgentFail)]
+        readies = [msg for msg in target.messages if isinstance(msg, AgentReady)]
+        assert len(fails) == 1
+        assert not readies
+
+    asyncio.run(run_crash())
+
+    # 2. Agent returns a JSON-RPC error during initialize while staying alive
+    async def run_rpc_error() -> None:
+        script = tmp_path / "init_rpc_error.py"
+        script.write_text(
+            "import json, sys\n"
+            "req = json.loads(sys.stdin.readline())\n"
+            "sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'error': {'code': -32000, 'message': 'bad init', 'data': {'reason': 'Init rejected', 'details': 'bad token'}}}) + '\\n')\n"
+            "sys.stdout.flush()\n"
+            "sys.stdin.readline()\n",
+            "utf-8",
+        )
+        target = _DummyMessageTarget()
+        agent = _make_agent(tmp_path, command=shlex.join([sys.executable, str(script)]))
+        await agent.start(target)  # type: ignore[arg-type]
+        deadline = asyncio.get_running_loop().time() + 5.0
+        while not any(isinstance(msg, AgentFail) for msg in target.messages):
+            assert asyncio.get_running_loop().time() < deadline
+            await asyncio.sleep(0.05)
+        assert agent._task is not None
+        await asyncio.wait_for(agent._task, timeout=2.0)
+        try:
+            fails = [msg for msg in target.messages if isinstance(msg, AgentFail)]
+            readies = [msg for msg in target.messages if isinstance(msg, AgentReady)]
+            assert len(fails) == 1
+            assert fails[0].message == "Init rejected"
+            assert fails[0].details == "bad token"
+            assert not readies
+        finally:
+            await agent.stop()
+
+    asyncio.run(run_rpc_error())
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process groups")
+def test_leader_exit_fails_pending_prompt_when_child_holds_stdout_and_stop_kills_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        asyncio, "create_subprocess_shell", _REAL_CREATE_SUBPROCESS_SHELL
+    )
+    monkeypatch.setattr(Agent, "start", _REAL_AGENT_START)
+    monkeypatch.setattr(constants, "ACP_INITIALIZE", False)
+
+    pid_file = tmp_path / "survivor.pid"
+    script = tmp_path / "leader_with_child.py"
+    script.write_text(
+        "import json, subprocess, sys\n"
+        "p = subprocess.Popen(['sleep', '60'])\n"
+        f"open({str(pid_file)!r}, 'w').write(str(p.pid))\n"
+        "sys.stdin.readline()\n"
+        "sys.exit(0)\n",
+        "utf-8",
+    )
+
+    async def run() -> None:
+        target = _DummyMessageTarget()
+        agent = _make_agent(tmp_path, command=shlex.join([sys.executable, str(script)]))
+        await agent.start(target)  # type: ignore[arg-type]
+
+        deadline = asyncio.get_running_loop().time() + 5.0
+        while not (pid_file.exists() and pid_file.read_text().strip()):
+            assert asyncio.get_running_loop().time() < deadline
+            await asyncio.sleep(0.05)
+
+        child_pid = int(pid_file.read_text().strip())
+        child = psutil.Process(child_pid)
+        assert child.is_running()
+
+        t0 = time.monotonic()
+        stop_reason = await asyncio.wait_for(
+            agent.acp_session_prompt([{"type": "text", "text": "hi"}]),
+            timeout=3.0,
+        )
+        elapsed = time.monotonic() - t0
+        assert stop_reason is None
+        assert elapsed < 2.0
+        assert agent._agent_task is not None
+        await asyncio.wait_for(agent._agent_task, timeout=2.0)
+
+        # Surviving child is still alive until Agent.stop() cleans up the process group
+        assert agent._pgid is not None
+        await agent.stop()
+        assert agent._pgid is None
+
+        end_wait = asyncio.get_running_loop().time() + 2.0
+        while child.is_running():
+            with suppress(psutil.NoSuchProcess):
+                if child.status() == psutil.STATUS_ZOMBIE:
+                    break
+            assert asyncio.get_running_loop().time() < end_wait
+            await asyncio.sleep(0.05)
+
+    try:
+        asyncio.run(run())
+    finally:
+        if pid_file.exists() and pid_file.read_text().strip():
+            with suppress(ValueError, ProcessLookupError, OSError):
+                os.kill(int(pid_file.read_text().strip()), signal.SIGKILL)
+
+
+def test_stdout_eof_while_agent_alive_fails_pending_calls_promptly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        asyncio, "create_subprocess_shell", _REAL_CREATE_SUBPROCESS_SHELL
+    )
+    monkeypatch.setattr(Agent, "start", _REAL_AGENT_START)
+    monkeypatch.setattr(constants, "ACP_INITIALIZE", False)
+
+    script = tmp_path / "close_stdout.py"
+    script.write_text(
+        "import os, sys, time\n"
+        "sys.stdin.readline()\n"
+        "os.close(1)\n"
+        "time.sleep(60)\n",
+        "utf-8",
+    )
+
+    async def run() -> None:
+        target = _DummyMessageTarget()
+        agent = _make_agent(tmp_path, command=shlex.join([sys.executable, str(script)]))
+        await agent.start(target)  # type: ignore[arg-type]
+        deadline = asyncio.get_running_loop().time() + 5.0
+        while agent._process is None:
+            assert asyncio.get_running_loop().time() < deadline
+            await asyncio.sleep(0.02)
+
+        t0 = time.monotonic()
+        stop_reason = await asyncio.wait_for(
+            agent.acp_session_prompt([{"type": "text", "text": "hi"}]),
+            timeout=3.0,
+        )
+        elapsed = time.monotonic() - t0
+        assert stop_reason is None
+        assert elapsed < 2.0
+        assert agent._agent_task is not None
+        await asyncio.wait_for(agent._agent_task, timeout=2.0)
+        await agent.stop()
+
+    asyncio.run(run())
+
+
+def test_nonzero_exit_mid_prompt_posts_single_agent_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        asyncio, "create_subprocess_shell", _REAL_CREATE_SUBPROCESS_SHELL
+    )
+    monkeypatch.setattr(Agent, "start", _REAL_AGENT_START)
+    monkeypatch.setattr(constants, "ACP_INITIALIZE", False)
+
+    script = tmp_path / "nonzero_prompt.py"
+    script.write_text(
+        "import sys\n"
+        "sys.stdin.readline()\n"
+        "sys.stderr.write('prompt crashed')\n"
+        "sys.stderr.flush()\n"
+        "sys.exit(2)\n",
+        "utf-8",
+    )
+
+    async def run() -> None:
+        target = _DummyMessageTarget()
+        agent = _make_agent(tmp_path, command=shlex.join([sys.executable, str(script)]))
+        await agent.start(target)  # type: ignore[arg-type]
+        deadline = asyncio.get_running_loop().time() + 5.0
+        while agent._process is None:
+            assert asyncio.get_running_loop().time() < deadline
+            await asyncio.sleep(0.02)
+
+        stop_reason = await asyncio.wait_for(
+            agent.acp_session_prompt([{"type": "text", "text": "hi"}]),
+            timeout=5.0,
+        )
+        assert stop_reason is None
+        assert agent._agent_task is not None
+        await asyncio.wait_for(agent._agent_task, timeout=2.0)
+
+        fails = [msg for msg in target.messages if isinstance(msg, AgentFail)]
+        assert len(fails) == 1
+        assert "2" in fails[0].message
+        assert "prompt crashed" in fails[0].details
+
+    asyncio.run(run())
+
+
+def test_oversized_rpc_response_and_agent_request_are_settled(
+    tmp_path: Path,
+) -> None:
+    async def run() -> None:
+        class _RecordingStdin:
+            def __init__(self) -> None:
+                self.writes: list[bytes] = []
+
+            def is_closing(self) -> bool:
+                return False
+
+            def write(self, data: bytes) -> None:
+                self.writes.append(data)
+
+        class _FakeProcess:
+            returncode = None
+
+            def __init__(self) -> None:
+                self.stdin = _RecordingStdin()
+
+        agent = _make_agent(tmp_path)
+        fake_process = _FakeProcess()
+        agent._process = fake_process  # type: ignore[assignment]
+
+        with agent.request():
+            call_head = api.session_new(str(tmp_path), [])
+        with agent.request():
+            call_tail = api.session_new(str(tmp_path), [])
+        with agent.request():
+            call_ok = api.session_new(str(tmp_path), [])
+
+        assert call_head.id is not None
+        assert call_tail.id is not None
+        assert call_ok.id is not None
+        fake_process.stdin.writes.clear()
+
+        reader = asyncio.StreamReader(limit=MAX_LINE_BYTES)
+        padding = b"x" * (MAX_LINE_BYTES + 100_000)
+        chunk_size = 64 * 1024
+
+        async def feed() -> None:
+            lines = [
+                # 1. Oversized RPC response with "id" at head
+                b'{"jsonrpc":"2.0","id":'
+                + str(call_head.id).encode("ascii")
+                + b',"result":{"big":"'
+                + padding
+                + b'"}}\n',
+                # 2. Oversized RPC response with "id" at tail
+                b'{"jsonrpc":"2.0","result":{"big":"'
+                + padding
+                + b'"},"id":'
+                + str(call_tail.id).encode("ascii")
+                + b"}\n",
+                # 3. Oversized agent request with "id" at tail
+                b'{"jsonrpc":"2.0","method":"fs/write_text_file","params":{"content":"'
+                + padding
+                + b'"},"id":"agent-req-1"}\n',
+                # 4. Subsequent normal RPC response for call_ok
+                b'{"jsonrpc":"2.0","id":'
+                + str(call_ok.id).encode("ascii")
+                + b',"result":{"sessionId":"ok-after-oversized"}}\n',
+            ]
+            for payload in lines:
+                for idx in range(0, len(payload), chunk_size):
+                    reader.feed_data(payload[idx : idx + chunk_size])
+                    await asyncio.sleep(0)
+            reader.feed_eof()
+
+        feeder = asyncio.create_task(feed())
+        next_line = await agent._read_line(reader)
+        eof_line = await agent._read_line(reader)
+        await feeder
+
+        with pytest.raises(jsonrpc.APIError) as exc_head:
+            await call_head.wait()
+        assert "maximum line size" in exc_head.value.message
+
+        with pytest.raises(jsonrpc.APIError) as exc_tail:
+            await call_tail.wait()
+        assert "maximum line size" in exc_tail.value.message
+
+        import json as _json
+
+        assert len(fake_process.stdin.writes) == 1
+        err_reply = _json.loads(fake_process.stdin.writes[0].decode("utf-8"))
+        assert err_reply["id"] == "agent-req-1"
+        assert err_reply["error"]["code"] == int(jsonrpc.ErrorCode.INVALID_REQUEST)
+
+        # Agent remains alive and subsequent normal response succeeds
+        parsed_ok = _json.loads(next_line.decode("utf-8"))
+        API.process_response(parsed_ok)
+        assert await call_ok.wait() == {"sessionId": "ok-after-oversized"}
+        assert eof_line == b""
 
     asyncio.run(run())
