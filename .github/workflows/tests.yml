@@ -2,25 +2,39 @@ name: Tests
 
 on:
   pull_request:
+    types: [opened, reopened, synchronize, labeled, ready_for_review]
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      pytest-workers:
+        description: Pytest workers for an Ubuntu timing run
+        type: choice
+        default: auto
+        options: [auto, '2', '4']
 
 permissions:
   contents: read
 
-concurrency:
-  # A newer push to a pull request replaces its run. Each push to main gets a
-  # group of its own, so no run on main is cancelled or dropped while pending.
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: true
-
 jobs:
   pytest:
+    # The run-ci label opts a draft into CI, including subsequent pushes.
+    # A labeled draft needs no extra run when marked ready.
+    if: >-
+      github.event_name != 'pull_request' ||
+      ((github.event.action != 'labeled' || github.event.label.name == 'run-ci') &&
+       (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'run-ci')) &&
+       (github.event.action != 'ready_for_review' || !contains(github.event.pull_request.labels.*.name, 'run-ci')))
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
+    concurrency:
+      # A skipped job cannot cancel an active run. Pushes to main and manual
+      # runs each get a group of their own.
+      group: ${{ github.workflow }}-${{ matrix.os }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+      cancel-in-progress: true
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -28,4 +42,8 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked
-      - run: uv run --locked pytest -q -n auto
+      - name: Run pytest with timings
+        env:
+          PYTEST_WORKERS: ${{ inputs.pytest-workers || 'auto' }}
+        # Verbose output names each test when it starts, even if it hangs.
+        run: uv run --locked pytest -vv --durations=20 -n "$PYTEST_WORKERS"
