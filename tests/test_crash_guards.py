@@ -52,11 +52,15 @@ def test_malformed_plan_and_commands_are_skipped(project):
         conversation = pilot.app.screen.conversation
         await wait_for(pilot, lambda: conversation.prompt.has_focus_within)
 
+        # Non-iterable entries must not crash Conversation or MainScreen.
+        conversation.post_message(acp_messages.Plan(None))
+        await pilot.pause(0.1)
+
         conversation.post_message(
             acp_messages.Plan(
                 [
                     "not-a-dict",
-                    {"priority": "high"},
+                    {"priority": ["unhashable"], "status": {"bad": 1}},
                     {"content": "Do the thing", "priority": "low", "status": "completed"},
                 ]
             )
@@ -77,10 +81,17 @@ def test_malformed_plan_and_commands_are_skipped(project):
                 cmd.command == "/ok" for cmd in conversation.prompt.slash_commands
             ),
         )
-        await pilot.pause(0.1)
+        await pilot.pause(0.2)
 
         sidebar_plan = pilot.app.screen.query_one("SideBar Plan", Plan)
         assert [str(entry.content) for entry in sidebar_plan.entries] == [
+            "",
+            "Do the thing",
+        ]
+        assert sidebar_plan.entries[0].priority == "medium"
+        assert sidebar_plan.entries[0].status == "pending"
+        conversation_plan = conversation.contents.query_one(Plan)
+        assert [str(entry.content) for entry in conversation_plan.entries] == [
             "",
             "Do the thing",
         ]
@@ -146,3 +157,47 @@ def test_damaged_history_skips_bad_entries(tmp_path):
     assert history.size == 2
     assert asyncio.run(history.get_entry(-2))["input"] == "first"
     assert asyncio.run(history.get_entry(-1))["input"] == "second"
+
+
+def test_append_after_truncated_line_without_newline_survives_reopen(tmp_path):
+    history_path = tmp_path / "history.jsonl"
+    history_path.write_text('{"input": "first"}\n{"input": "cut', "utf-8")
+
+    history = History(history_path)
+    assert asyncio.run(history.open()) is True
+    assert asyncio.run(history.append("after-crash")) is True
+
+    reopened = History(history_path)
+    assert asyncio.run(reopened.open()) is True
+    assert reopened.size == 2
+    assert asyncio.run(reopened.get_entry(-2))["input"] == "first"
+    assert asyncio.run(reopened.get_entry(-1))["input"] == "after-crash"
+
+
+def test_action_cancel_resets_flag_when_agent_cancel_raises(project):
+    from textual.content import Content
+    from toad.agent import AgentBase
+
+    class FailingCancelAgent(AgentBase):
+        async def cancel(self) -> bool:
+            raise RuntimeError("cancel failed")
+
+        async def stop(self) -> None:
+            pass
+
+        def get_info(self):
+            return Content("agent")
+
+    FailingCancelAgent.__abstractmethods__ = frozenset()
+
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        await wait_for(pilot, lambda: conversation.prompt.has_focus_within)
+        conversation.agent = FailingCancelAgent(project)
+
+        worker = conversation.action_cancel()
+        await worker.wait()
+        assert conversation._cancelling is False
+
+    app = make_app(project, mode=None)
+    drive(app, steps)

@@ -68,7 +68,7 @@ class History:
                 for line in lines:
                     try:
                         entry = json.loads(line)
-                    except ValueError:
+                    except json.JSONDecodeError:
                         continue
                     if not isinstance(entry, dict):
                         continue
@@ -112,7 +112,14 @@ class History:
             line = json.dumps(history_entry)
             self._lines.append(line)
             try:
-                with self.path.open("a") as history_file:
+                needs_newline = False
+                if self.path.exists() and self.path.stat().st_size > 0:
+                    with self.path.open("rb") as existing:
+                        existing.seek(-1, 2)
+                        needs_newline = existing.read(1) != b"\n"
+                with self.path.open("a", encoding="utf-8") as history_file:
+                    if needs_newline:
+                        history_file.write("\n")
                     history_file.write(f"{line}\n")
             except Exception:
                 return False

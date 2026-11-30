@@ -904,7 +904,7 @@ class Conversation(containers.Vertical):
                 raise
             self.send_prompt_to_agent(text)
 
-    @work
+    @work(exit_on_error=False)
     async def send_prompt_to_agent(self, prompt: str) -> None:
         # A new turn. Until now, a late request of a cancelled turn is cancelled.
         self._cancelling = False
@@ -1073,15 +1073,7 @@ class Conversation(containers.Vertical):
     async def on_acp_plan(self, message: acp_messages.Plan):
         from toad.widgets.plan import Plan
 
-        entries = [
-            Plan.Entry(
-                Content(str(entry.get("content", ""))),
-                entry.get("priority", "medium"),
-                entry.get("status", "pending"),
-            )
-            for entry in message.entries
-            if isinstance(entry, dict)
-        ]
+        entries = Plan.entries_from_acp(message.entries)
 
         if self.contents.children and isinstance(
             (current_plan := self.contents.children[-1]), Plan
@@ -1192,7 +1184,7 @@ class Conversation(containers.Vertical):
         with suppress(NoMatches):
             self.query_one(f"#{block_id}").focus()
 
-    @work
+    @work(exit_on_error=False)
     @on(acp_messages.CreateTerminal)
     @guarded
     async def on_acp_create_terminal(self, message: acp_messages.CreateTerminal):
@@ -1258,7 +1250,7 @@ class Conversation(containers.Vertical):
             terminal.kill()
             terminal.release()
 
-    @work
+    @work(exit_on_error=False)
     @on(acp_messages.WaitForTerminalExit)
     @guarded
     async def on_acp_wait_for_terminal_exit(
@@ -1958,7 +1950,14 @@ class Conversation(containers.Vertical):
         # and so are those already on their way here
         self._cancelling = True
         self.prompt.cancel_requests()
-        if await agent.cancel():
+        try:
+            cancelled = await agent.cancel()
+        except Exception as error:
+            self._cancelling = False
+            log.error(f"action_cancel failed: {error!r}")
+            self.flash("Failed to cancel. Please wait.", style="error")
+            return
+        if cancelled:
             self.flash("Stopping the turn…", style="success")
         else:
             self._cancelling = False
