@@ -66,6 +66,11 @@ FIXED = {
     "damaged_history",
     "double_enter",
     "typing_answers_permission",
+    "agent_exit",
+    "long_line",
+    "duplicate_response",
+    "shell_start",
+    "agent_orphan",
     "scan_at_launch",
     "scan_ignores_cancel",
 }

@@ -5,6 +5,8 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import re
+import signal
 from typing import Any, cast, NamedTuple
 from copy import deepcopy
 from math import floor
@@ -30,6 +32,162 @@ from toad import constants
 from toad.answer import Answer
 
 PROTOCOL_VERSION = 1
+MAX_LINE_BYTES = 10 * 1024 * 1024
+STOP_TIMEOUT_SECONDS = 2.0
+CLOSED_OUTPUT_TIMEOUT_SECONDS = 5.0
+DRAIN_TIMEOUT_SECONDS = 5.0
+
+
+def _is_pgid_gone(pgid: int | None) -> bool:
+    """Return True when no processes remain in `pgid` (or on non-POSIX)."""
+    if os.name != "posix" or pgid is None or pgid <= 0:
+        return True
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return True
+    except (PermissionError, OSError):
+        return False
+    return False
+
+
+def _signal_pgid_or_process(
+    pgid: int | None,
+    process: asyncio.subprocess.Process | None,
+    sig: signal.Signals,
+) -> None:
+    """Send `sig` to the agent process group (or process on non-POSIX)."""
+    if os.name == "posix" and pgid is not None and pgid > 0:
+        with suppress(ProcessLookupError, PermissionError, OSError):
+            os.killpg(pgid, sig)
+    elif process is not None and process.returncode is None:
+        with suppress(ProcessLookupError, OSError):
+            if sig == signal.SIGKILL:
+                process.kill()
+            else:
+                process.terminate()
+
+
+def _is_exit_error(error: jsonrpc.APIError) -> bool:
+    """Was a call lost because the agent exited, which is reported once?"""
+    return isinstance(error.data, dict) and bool(error.data.get("agent_exited"))
+
+
+async def _wait_process_exit(process: asyncio.subprocess.Process) -> int:
+    """Wait until `process` exits (`returncode` is set), even if descendants keep pipes open."""
+    if (returncode := process.returncode) is not None:
+        return returncode
+    wait_task = asyncio.create_task(process.wait())
+    try:
+        while (returncode := process.returncode) is None:
+            done, _ = await asyncio.wait({wait_task}, timeout=0.05)
+            if done:
+                return wait_task.result()
+        return returncode
+    finally:
+        if not wait_task.done():
+            wait_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await wait_task
+
+
+async def _wait_pgid_gone(pgid: int | None, timeout: float) -> bool:
+    """Poll until no process remains in `pgid`, returning True once gone."""
+    if os.name != "posix" or pgid is None or pgid <= 0:
+        return True
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while True:
+        if _is_pgid_gone(pgid):
+            return True
+        if loop.time() >= deadline:
+            return False
+        await asyncio.sleep(0.02)
+
+
+def _extract_oversized_jsonrpc_metadata(
+    head: bytes, tail: bytes
+) -> tuple[int | str | None, bool, bool]:
+    """Extract JSON-RPC (id, has_method, has_result_or_error) from bounded head/tail slices."""
+    rpc_id: int | str | None = None
+    has_method = False
+    has_result_or_error = False
+
+    def record_fields(
+        fields: dict[str, Any], seen_keys: set[str] | None = None
+    ) -> None:
+        nonlocal rpc_id, has_method, has_result_or_error
+        if "id" in fields:
+            candidate = fields["id"]
+            if (
+                isinstance(candidate, int) and not isinstance(candidate, bool)
+            ) or isinstance(candidate, str):
+                rpc_id = candidate
+        if "method" in fields or (seen_keys is not None and "method" in seen_keys):
+            has_method = True
+        if (
+            "result" in fields
+            or "error" in fields
+            or (
+                seen_keys is not None
+                and ("result" in seen_keys or "error" in seen_keys)
+            )
+        ):
+            has_result_or_error = True
+
+    head_str = head.decode("utf-8", "ignore").lstrip()
+    if head_str.startswith("{"):
+        decoder = json.JSONDecoder()
+        idx = 1
+        length = len(head_str)
+        fields: dict[str, Any] = {}
+        seen_keys: set[str] = set()
+        while idx < length:
+            while idx < length and head_str[idx] in " \t\r\n,":
+                idx += 1
+            if idx >= length or head_str[idx] == "}":
+                break
+            if head_str[idx] != '"':
+                break
+            try:
+                key, next_idx = decoder.raw_decode(head_str, idx)
+            except (ValueError, RecursionError):
+                break
+            if not isinstance(key, str):
+                break
+            seen_keys.add(key)
+            idx = next_idx
+            while idx < length and head_str[idx] in " \t\r\n":
+                idx += 1
+            if idx >= length or head_str[idx] != ":":
+                break
+            idx += 1
+            while idx < length and head_str[idx] in " \t\r\n":
+                idx += 1
+            try:
+                value, next_idx = decoder.raw_decode(head_str, idx)
+            except (ValueError, RecursionError):
+                break
+            fields[key] = value
+            idx = next_idx
+        record_fields(fields, seen_keys)
+
+    tail_str = tail.decode("utf-8", "ignore").rstrip()
+    if tail_str.endswith("}"):
+        matches = list(re.finditer(r',\s*"', tail_str))
+        tail_fields: dict[str, Any] = {}
+        for match in reversed(matches[-64:]):
+            candidate_str = "{" + tail_str[match.start() + 1 :]
+            try:
+                parsed = json.loads(candidate_str)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(parsed, dict):
+                tail_fields = parsed
+        if tail_fields:
+            record_fields(tail_fields)
+
+    return rpc_id, has_method, has_result_or_error
 
 
 class Mode(NamedTuple):
@@ -141,6 +299,11 @@ class Agent(AgentBase):
         self._agent_task: asyncio.Task | None = None
         self._task: asyncio.Task | None = None
         self._process: asyncio.subprocess.Process | None = None
+        self._pgid: int | None = None
+        self._pending_calls: dict[int, jsonrpc.MethodCall[Any]] = {}
+        self._stopping: bool = False
+        self._output_closed: bool = False
+        self._exit_reported: bool = False
         self.done_event = asyncio.Event()
 
         self.agent_capabilities: protocol.AgentCapabilities = {
@@ -229,7 +392,73 @@ class Agent(AgentBase):
             )
         except OSError:
             pass
+        if self._stopping:
+            return
         self._agent_task = asyncio.create_task(self._run_agent())
+
+    def _register_request_calls(
+        self, request: jsonrpc.Request
+    ) -> list[jsonrpc.MethodCall[Any]]:
+        tracked: list[jsonrpc.MethodCall[Any]] = []
+        for call in request._calls:
+            if call.id is not None:
+                call_id = call.id
+                self._pending_calls[call_id] = call
+
+                def _cleanup(
+                    _future: asyncio.Future[Any], cid: int = call_id
+                ) -> None:
+                    self._pending_calls.pop(cid, None)
+                    API._calls.pop(cid, None)
+
+                call.future.add_done_callback(_cleanup)
+                tracked.append(call)
+        return tracked
+
+    def _fail_call(
+        self,
+        call: jsonrpc.MethodCall[Any],
+        reason: str,
+        details: str,
+        *,
+        agent_exited: bool = False,
+    ) -> None:
+        """Fail a call.
+
+        Args:
+            call: The call.
+            reason: Short reason.
+            details: More about the reason.
+            agent_exited: Was the call lost because the agent exited? The exit is
+                reported once, so the caller doesn't report it again.
+        """
+        if call.id is not None:
+            self._pending_calls.pop(call.id, None)
+            API._calls.pop(call.id, None)
+        if not call.future.done():
+            call.future.set_exception(
+                jsonrpc.APIError(
+                    -1,
+                    reason,
+                    {
+                        "reason": reason,
+                        "details": details,
+                        "agent_exited": agent_exited,
+                    },
+                )
+            )
+
+    def _fail_pending_calls(self, reason: str, details: str) -> None:
+        for call in list(self._pending_calls.values()):
+            self._fail_call(call, reason, details, agent_exited=True)
+
+    def _owns_response(self, response: jsonrpc.JSONObject) -> bool:
+        response_id = response.get("id")
+        return (
+            isinstance(response_id, int)
+            and not isinstance(response_id, bool)
+            and response_id in self._pending_calls
+        )
 
     def send(self, request: jsonrpc.Request) -> None:
         """Send a request to the agent.
@@ -240,13 +469,51 @@ class Agent(AgentBase):
             request: JSONRPC request object.
 
         """
-        if self._process is None:
+        tracked_calls = self._register_request_calls(request)
+
+        def fail_request(reason: str, details: str) -> None:
+            # An exit that is still to be reported covers this call too
+            exit_pending = self._process is not None and not self._exit_reported
+            for call in tracked_calls:
+                self._fail_call(
+                    call,
+                    reason,
+                    details,
+                    agent_exited=exit_pending
+                    and (
+                        self._output_closed
+                        or getattr(self._process, "returncode", None) is not None
+                    ),
+                )
+
+        if (
+            self._stopping
+            or self._output_closed
+            or (process := self._process) is None
+            or process.returncode is not None
+        ):
             self.log("[error] Agent process isnt running")
+            fail_request(
+                "Agent process is not running", "Agent process is not running"
+            )
+            return
+
+        stdin = process.stdin
+        if stdin is None or stdin.is_closing():
+            self.log("[error] Agent process stdin is closed")
+            fail_request(
+                "Agent process is not running", "Agent process stdin is closed"
+            )
             return
 
         self.log(f"[client] {request.body}")
-        if (stdin := self._process.stdin) is not None:
+        try:
             stdin.write(b"%s\n" % request.body_json)
+        except (OSError, RuntimeError) as error:
+            self.log(f"[error] Failed to write to agent stdin: {error}")
+            fail_request(
+                "Agent process is not running", "Failed to write to agent process"
+            )
 
     def request(self) -> jsonrpc.Request:
         """Create a request object."""
@@ -548,30 +815,211 @@ class Agent(AgentBase):
         return_code, signal = result_future.result()
         return {"exitCode": return_code, "signal": signal}
 
+    async def _drain_overrun_line(
+        self, reader: asyncio.StreamReader, consumed: int
+    ) -> tuple[bool, bytes, bytes]:
+        """Discard the remainder of an oversized line through its terminating newline."""
+        sample_size = 65536
+        head = bytearray()
+        tail = bytearray()
+
+        def record_chunk(data: bytes) -> None:
+            if len(head) < sample_size:
+                head.extend(data[: sample_size - len(head)])
+            if len(data) >= sample_size:
+                tail[:] = data[-sample_size:]
+            else:
+                tail.extend(data)
+                if len(tail) > sample_size:
+                    del tail[: len(tail) - sample_size]
+
+        remaining = consumed
+        while True:
+            while remaining > 0:
+                chunk = await reader.read(min(remaining, sample_size))
+                if not chunk:
+                    return False, bytes(head), bytes(tail)
+                record_chunk(chunk)
+                remaining -= len(chunk)
+            try:
+                rest = await reader.readuntil(b"\n")
+                record_chunk(rest)
+                return True, bytes(head), bytes(tail)
+            except asyncio.IncompleteReadError as error:
+                if error.partial:
+                    record_chunk(error.partial)
+                return False, bytes(head), bytes(tail)
+            except asyncio.LimitOverrunError as error:
+                remaining = error.consumed
+
+    def _handle_oversized_line(self, head: bytes, tail: bytes) -> None:
+        """Settle a pending RPC response or reject an agent request that exceeded MAX_LINE_BYTES."""
+        rpc_id, has_method, has_result_or_error = _extract_oversized_jsonrpc_metadata(
+            head, tail
+        )
+        if rpc_id is None:
+            if not has_method:
+                # A response that can't be matched to its call. A notification
+                # has a method, and nobody waits for it.
+                for call in list(self._pending_calls.values()):
+                    self._fail_call(
+                        call,
+                        "Agent response exceeded maximum line size",
+                        f"Response exceeded {MAX_LINE_BYTES} bytes",
+                    )
+            return
+        if (
+            isinstance(rpc_id, int)
+            and rpc_id in self._pending_calls
+            and (has_result_or_error or not has_method)
+        ):
+            call = self._pending_calls[rpc_id]
+            self._fail_call(
+                call,
+                "Agent response exceeded maximum line size",
+                f"Response exceeded {MAX_LINE_BYTES} bytes",
+            )
+        elif has_method:
+            error_response = json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "error": {
+                        "code": int(jsonrpc.ErrorCode.INVALID_REQUEST),
+                        "message": "Request exceeded maximum line size",
+                    },
+                }
+            ).encode("utf-8")
+            if (
+                (process := self._process) is not None
+                and process.stdin is not None
+                and not process.stdin.is_closing()
+            ):
+                with suppress(OSError, RuntimeError):
+                    process.stdin.write(b"%s\n" % error_response)
+
+    async def _read_line(self, reader: asyncio.StreamReader) -> bytes:
+        """Read a single newline-delimited line, skipping lines that exceed the reader limit."""
+        while True:
+            try:
+                return await reader.readuntil(b"\n")
+            except asyncio.IncompleteReadError as error:
+                return error.partial
+            except asyncio.LimitOverrunError as error:
+                self.log(
+                    f"[error] Agent output line exceeded {MAX_LINE_BYTES} bytes; skipping"
+                )
+                found_newline, head, tail = await self._drain_overrun_line(
+                    reader, error.consumed
+                )
+                if found_newline:
+                    self._handle_oversized_line(head, tail)
+                else:
+                    return b""
+
+    async def _terminate_process(
+        self, process: asyncio.subprocess.Process | None, pgid: int | None
+    ) -> None:
+        """Terminate the agent process group, escalating to SIGKILL on timeout."""
+        needs_process = process is not None and process.returncode is None
+        needs_pgid = not _is_pgid_gone(pgid)
+        if not needs_process and not needs_pgid:
+            if pgid is not None and _is_pgid_gone(pgid):
+                self._pgid = None
+            return
+
+        _signal_pgid_or_process(pgid, process, signal.SIGTERM)
+
+        wait_task: asyncio.Task[int] | None = (
+            asyncio.create_task(_wait_process_exit(process))
+            if process is not None and process.returncode is None
+            else None
+        )
+        completed_cleanly = False
+        try:
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + STOP_TIMEOUT_SECONDS
+
+            if wait_task is not None and not wait_task.done():
+                remaining = max(0.0, deadline - loop.time())
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(asyncio.shield(wait_task), timeout=remaining)
+
+            if pgid is not None:
+                remaining = max(0.0, deadline - loop.time())
+                await _wait_pgid_gone(pgid, remaining)
+
+            still_running = (
+                (wait_task is not None and not wait_task.done())
+                or (process is not None and process.returncode is None)
+                or not _is_pgid_gone(pgid)
+            )
+            if still_running:
+                _signal_pgid_or_process(pgid, process, signal.SIGKILL)
+                if wait_task is not None and not wait_task.done():
+                    with suppress(TimeoutError, OSError):
+                        await asyncio.wait_for(asyncio.shield(wait_task), timeout=1.0)
+                if pgid is not None:
+                    await _wait_pgid_gone(pgid, 1.0)
+
+            completed_cleanly = True
+        finally:
+            if not completed_cleanly:
+                _signal_pgid_or_process(pgid, process, signal.SIGKILL)
+            if wait_task is not None:
+                if not wait_task.done():
+                    wait_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await wait_task
+            if _is_pgid_gone(pgid) or completed_cleanly:
+                self._pgid = None
+
     async def _run_agent(self) -> None:
         """Task to communicate with the agent subprocess."""
+        if self._stopping:
+            return
+        self._exit_reported = False
+        self._output_closed = False
 
         PIPE = asyncio.subprocess.PIPE
         env = os.environ.copy()
         env["TOAD_CWD"] = str(Path("./").absolute())
 
         if (command := self.command) is None:
-            self.post_message(
-                AgentFail("Failed to start agent; no run command for this OS")
-            )
+            if not self._stopping:
+                self.post_message(
+                    AgentFail("Failed to start agent; no run command for this OS")
+                )
             return
+        spawn_kwargs: dict[str, Any] = {}
+        if os.name == "posix":
+            spawn_kwargs["start_new_session"] = True
         try:
-            process = self._process = await asyncio.create_subprocess_shell(
+            process = await asyncio.create_subprocess_shell(
                 command,
                 stdin=PIPE,
                 stdout=PIPE,
                 stderr=PIPE,
                 env=env,
                 cwd=str(self.project_root_path),
-                limit=10 * 1024 * 1024,
+                limit=MAX_LINE_BYTES,
+                **spawn_kwargs,
             )
         except Exception as error:
-            self.post_message(AgentFail("Failed to start agent", details=str(error)))
+            if not self._stopping:
+                self.post_message(AgentFail("Failed to start agent", details=str(error)))
+            return
+
+        self._process = process
+        self._pgid = process.pid if (os.name == "posix" and process.pid > 0) else None
+        if self._stopping:
+            try:
+                await self._terminate_process(process, self._pgid)
+            finally:
+                self._process = None
+                if _is_pgid_gone(self._pgid):
+                    self._pgid = None
+                self._fail_pending_calls("Agent stopped", "Agent was stopped")
             return
 
         self._task = asyncio.create_task(self.run())
@@ -585,88 +1033,259 @@ class Agent(AgentBase):
             try:
                 if (result := await self.server.call(request)) is not None:
                     result_json = json.dumps(result).encode("utf-8")
-                    if process.stdin is not None:
-                        process.stdin.write(b"%s\n" % result_json)
+                    if process.stdin is not None and not process.stdin.is_closing():
+                        with suppress(OSError, RuntimeError):
+                            process.stdin.write(b"%s\n" % result_json)
             finally:
                 if (task := asyncio.current_task()) is not None:
                     tasks.discard(task)
 
-        while line := await process.stdout.readline():
+        async def handle_line(line: bytes) -> None:
             # This line should contain JSON, which may be:
             #   A) a JSONRPC request
             #   B) a JSONRPC response to a previous request
             if not line.strip():
-                continue
+                return
 
             try:
                 line_str = line.decode("utf-8")
             except Exception as error:
                 self.log(f"[error] Unable to decode utf-8 from agent: {error}")
-                continue
+                return
 
             self.log(f"[agent] {line_str}")
             try:
                 agent_data: jsonrpc.JSONType = json.loads(line_str)
             except Exception as error:
                 self.log(f"[error] failed to decode JSON from agent: {error}")
-                continue
+                return
 
             if isinstance(agent_data, dict):
                 if "result" in agent_data or "error" in agent_data:
-                    API.process_response(agent_data)
-                    continue
+                    if self._owns_response(agent_data):
+                        API.process_response(agent_data)
+                    return
 
             elif isinstance(agent_data, list):
                 if not all(isinstance(datum, dict) for datum in agent_data):
                     self.log(f"[error] Agent sent invalid data: {agent_data!r}")
-                    continue
+                    return
                 if all(
-                    isinstance(datum, dict) and ("result" in datum or "error" in datum)
+                    isinstance(datum, dict)
+                    and ("result" in datum or "error" in datum)
                     for datum in agent_data
                 ):
-                    API.process_response(agent_data)
-                    continue
+                    owned_responses: jsonrpc.JSONList = [
+                        datum
+                        for datum in agent_data
+                        if isinstance(datum, dict) and self._owns_response(datum)
+                    ]
+                    if owned_responses:
+                        API.process_response(owned_responses)
+                    return
 
             if not isinstance(agent_data, dict):
-                self.log("[error] Invalid JSON from agent {agent_data!r}")
-                continue
+                self.log(f"[error] Invalid JSON from agent {agent_data!r}")
+                return
 
             # By this point we know it is a JSON RPC call
             assert isinstance(agent_data, dict)
             tasks.add(asyncio.create_task(call_jsonrpc(agent_data)))
             await asyncio.sleep(0)
 
-        # Cancel all remaining tasks and wait for them to finish
-        for task in tasks:
-            task.cancel()
+        def take_line(task: asyncio.Task[bytes]) -> bytes:
+            """Get a line, or an empty line if the output can't be read."""
+            try:
+                return task.result()
+            except Exception as error:
+                self.log(f"[error] Failed to read from agent: {error}")
+                return b""
 
-        # Wait for all tasks to complete cancellation
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
-
-        if process.returncode:
-            assert process.stderr is not None
-            fail_details = (await process.stderr.read()).decode("utf-8", "replace")
-            self.post_message(
-                AgentFail(
-                    f"Agent returned a failure code: {process.returncode}",
-                    details=fail_details,
+        wait_task = asyncio.create_task(_wait_process_exit(process))
+        read_task: asyncio.Task[bytes] | None = None
+        try:
+            while True:
+                if read_task is None:
+                    read_task = asyncio.create_task(self._read_line(process.stdout))
+                done, _ = await asyncio.wait(
+                    {read_task, wait_task}, return_when=asyncio.FIRST_COMPLETED
                 )
-            )
+                if read_task in done:
+                    line = take_line(read_task)
+                    read_task = None
+                    if line:
+                        await handle_line(line)
+                        continue
+                    if not wait_task.done():
+                        await asyncio.wait({wait_task}, timeout=0.5)
+                    if not wait_task.done():
+                        # Nothing more can be answered, but the exit code is
+                        # still to come
+                        self._output_closed = True
+                        self._fail_pending_calls(
+                            "Agent process exited", "Agent closed output stream"
+                        )
+                        await asyncio.wait(
+                            {wait_task}, timeout=CLOSED_OUTPUT_TIMEOUT_SECONDS
+                        )
+                    if not wait_task.done():
+                        await self._terminate_process(process, self._pgid)
+                    break
+                if wait_task.done():
+                    # Read what the agent left, until the end of its output. A
+                    # child may hold the output open, so stop when it is idle.
+                    # One idle period may be a stall in this event loop.
+                    loop = asyncio.get_running_loop()
+                    deadline = loop.time() + DRAIN_TIMEOUT_SECONDS
+                    idle = 0
+                    while idle < 3 and loop.time() < deadline:
+                        if read_task is None:
+                            read_task = asyncio.create_task(
+                                self._read_line(process.stdout)
+                            )
+                        done, _ = await asyncio.wait({read_task}, timeout=0.1)
+                        if not done:
+                            idle += 1
+                            continue
+                        idle = 0
+                        line = take_line(read_task)
+                        read_task = None
+                        if not line:
+                            break
+                        await handle_line(line)
+                    break
+        except asyncio.CancelledError:
+            self._stopping = True
+            await self._terminate_process(process, self._pgid)
+            raise
+        finally:
+            try:
+                if read_task is not None:
+                    read_task.cancel()
+                    await asyncio.gather(read_task, return_exceptions=True)
 
-        self._process = None
+                # Cancel all remaining tasks and wait for them to finish
+                for task in list(tasks):
+                    task.cancel()
+
+                # Wait for all tasks to complete cancellation
+                if tasks:
+                    await asyncio.gather(*tasks, return_exceptions=True)
+
+                if process.returncode is None and self._stopping:
+                    with suppress(TimeoutError, OSError):
+                        await asyncio.wait_for(
+                            asyncio.shield(wait_task),
+                            timeout=STOP_TIMEOUT_SECONDS + 1.0,
+                        )
+                    if process.returncode is None or not _is_pgid_gone(self._pgid):
+                        await self._terminate_process(process, self._pgid)
+
+                wait_task.cancel()
+                await asyncio.gather(wait_task, return_exceptions=True)
+
+                if not self._stopping:
+                    returncode = process.returncode
+                    assert process.stderr is not None
+                    stderr_chunks: list[bytes] = []
+                    with suppress(TimeoutError):
+                        async with asyncio.timeout(0.5):
+                            while True:
+                                chunk = await process.stderr.read(65536)
+                                if not chunk:
+                                    break
+                                stderr_chunks.append(chunk)
+                    fail_details = b"".join(stderr_chunks).decode("utf-8", "replace")
+                    if not self._stopping:
+                        self._exit_reported = True
+                        self.post_message(
+                            AgentFail(
+                                (
+                                    f"Agent returned a failure code: {returncode}"
+                                    if returncode
+                                    else "Agent exited"
+                                ),
+                                details=fail_details,
+                            )
+                        )
+            finally:
+                returncode = process.returncode
+                if self._stopping:
+                    self._fail_pending_calls("Agent stopped", "Agent was stopped")
+                elif returncode:
+                    self._fail_pending_calls(
+                        "Agent exited with an error",
+                        f"Agent exited with code {returncode}",
+                    )
+                elif returncode is None:
+                    self._fail_pending_calls(
+                        "Agent process exited",
+                        "Agent closed output stream",
+                    )
+                else:
+                    self._fail_pending_calls(
+                        "Agent process exited",
+                        "Agent process exited",
+                    )
+                try:
+                    # Processes the agent left behind. Their group belongs to the
+                    # agent now, but its id may be reused once they have gone.
+                    await self._terminate_process(process, self._pgid)
+                finally:
+                    self._process = None
+                    self._pgid = None
 
     async def stop(self) -> None:
         """Gracefully stop the process."""
-        if self.session_pk is not None:
-            db = DB()
-            await db.session_update_last_used(self.session_pk)
+        self._stopping = True
 
-        if self._process is not None:
-            try:
-                self._process.terminate()
-            except OSError:
-                pass
+        stopped = False
+        try:
+            if (task := self._task) is not None and not task.done():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    if (
+                        current := asyncio.current_task()
+                    ) is not None and current.cancelling() > 0:
+                        raise
+
+            if self.session_pk is not None:
+                try:
+                    await DB().session_update_last_used(self.session_pk)
+                except Exception as error:
+                    self.log(f"[error] Failed to update session: {error}")
+
+            process = self._process
+            pgid = self._pgid
+            if (process is not None and process.returncode is None) or (
+                pgid is not None and not _is_pgid_gone(pgid)
+            ):
+                await self._terminate_process(process, pgid)
+            elif pgid is not None:
+                self._pgid = None
+
+            if (agent_task := self._agent_task) is not None and not agent_task.done():
+                done, _ = await asyncio.wait(
+                    {agent_task}, timeout=STOP_TIMEOUT_SECONDS + 1.0
+                )
+                if not done:
+                    agent_task.cancel()
+                try:
+                    await agent_task
+                except asyncio.CancelledError:
+                    if (
+                        current := asyncio.current_task()
+                    ) is not None and current.cancelling() > 0:
+                        raise
+
+            self._fail_pending_calls("Agent stopped", "Agent was stopped")
+            stopped = True
+        finally:
+            if not stopped:
+                # Cancelled, with no time to ask first
+                _signal_pgid_or_process(self._pgid, self._process, signal.SIGKILL)
 
     async def run(self) -> None:
         """The main logic of the Agent."""
@@ -681,32 +1300,36 @@ class Agent(AgentBase):
                 else:
                     # Load existing session
                     if not self.agent_capabilities.get("loadSession", False):
-                        self.post_message(
-                            AgentFail(
-                                "Resume not supported",
-                                f"{self._agent_data['name']} does not currently support resuming sessions.",
-                                help="no_resume",
+                        if not self._stopping:
+                            self.post_message(
+                                AgentFail(
+                                    "Resume not supported",
+                                    f"{self._agent_data['name']} does not currently support resuming sessions.",
+                                    help="no_resume",
+                                )
                             )
-                        )
                         return
                     await self.acp_load_session()
                     if self.session_pk is not None:
                         db = DB()
                         await db.session_update_last_used(self.session_pk)
             except jsonrpc.APIError as error:
-                if isinstance(error.data, dict):
-                    reason = str(
-                        error.data.get("reason") or "Failed to initialize agent"
-                    )
-                    details = str(
-                        error.data.get("details") or error.data.get("error") or ""
-                    )
-                else:
-                    reason = "Failed to initialize agent"
-                    details = ""
-                self.post_message(AgentFail(reason, details))
+                if not self._stopping and not _is_exit_error(error):
+                    if isinstance(error.data, dict):
+                        reason = str(
+                            error.data.get("reason") or "Failed to initialize agent"
+                        )
+                        details = str(
+                            error.data.get("details") or error.data.get("error") or ""
+                        )
+                    else:
+                        reason = "Failed to initialize agent"
+                        details = ""
+                    self.post_message(AgentFail(reason, details))
+                return
 
-        self.post_message(AgentReady())
+        if not self._stopping:
+            self.post_message(AgentReady())
 
     async def send_prompt(self, prompt: str) -> str | None:
         """Send a prompt to the agent.
@@ -829,21 +1452,22 @@ class Agent(AgentBase):
         try:
             result = await session_prompt.wait()
         except jsonrpc.APIError as error:
-            details = ""
-            match error.data:
-                case {"details": details}:
-                    pass
+            if not self._stopping and not _is_exit_error(error):
+                details = ""
+                match error.data:
+                    case {"details": details}:
+                        pass
 
-            self.post_message(
-                AgentFail(
-                    "Failed to send prompt" or error.message,
-                    (
-                        str(details)
-                        if details
-                        else f"{self._agent_data['name']} returned an error"
-                    ),
+                self.post_message(
+                    AgentFail(
+                        "Failed to send prompt" or error.message,
+                        (
+                            str(details)
+                            if details
+                            else f"{self._agent_data['name']} returned an error"
+                        ),
+                    )
                 )
-            )
             return None
         except jsonrpc.JSONRPCError as error:
             self.post_message(
