@@ -68,8 +68,7 @@ def test_scan_cancel_while_to_thread_blocked_stops_immediately(
 
     async def run() -> None:
         task = asyncio.create_task(directory.scan(tmp_path))
-        while not entered.is_set():
-            await asyncio.sleep(0.01)
+        assert await asyncio.to_thread(entered.wait, 5)
         task.cancel()
         done, _ = await asyncio.wait([task], timeout=1.0)
         assert task in done
@@ -106,7 +105,8 @@ def test_scan_timeout_stops_workers_and_returns_partial_results(
     monkeypatch.setattr(directory.ScanJob, "_scan_directory", gated_scan)
 
     async def run() -> None:
-        results = await directory.scan(tmp_path, max_duration=0.05)
+        results = await directory.scan(tmp_path, max_duration=1.0)
+        assert slow_entered.is_set()
         assert tmp_path / "root.py" in results
         assert tmp_path / "slow" / "deeper" / "leaf.py" not in results
         snapshot = list(results)
@@ -204,9 +204,7 @@ def test_scan_worker_exception_does_not_deadlock_with_queued_items(
             release.wait(10)
             return [], []
         if root == subdirs[1]:
-            while not blocked_entered.is_set():
-                if release.is_set():
-                    break
+            blocked_entered.wait(5)
             raise RuntimeError("fast boom")
         return original_scan_directory(self, root, path_filter)
 
@@ -235,3 +233,30 @@ def test_scan_root_exception_raises(
 
     with pytest.raises(RuntimeError, match="root boom"):
         asyncio.run(directory.scan(tmp_path, max_duration=1.0))
+
+
+def test_two_directory_suggestions_at_once_do_not_block(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from toad.directory_suggester import ListDirCache
+
+    (tmp_path / "sub").mkdir()
+    to_thread = asyncio.to_thread
+
+    async def slow_to_thread(function, *args):
+        await asyncio.sleep(0.05)
+        return await to_thread(function, *args)
+
+    monkeypatch.setattr(asyncio, "to_thread", slow_to_thread)
+
+    async def run() -> None:
+        cache = ListDirCache()
+        results = await asyncio.gather(
+            cache.listdir(tmp_path, 10), cache.listdir(tmp_path, 10)
+        )
+        assert results == [[tmp_path / "sub"]] * 2
+
+    runner = threading.Thread(target=lambda: asyncio.run(run()), daemon=True)
+    runner.start()
+    runner.join(5)
+    assert not runner.is_alive(), "the event loop is blocked"

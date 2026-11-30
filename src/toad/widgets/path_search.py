@@ -183,6 +183,9 @@ class PathSearch(containers.VerticalGroup):
         self._cache_version: int = 0
         self._scan_root: Path | None = None
         self._search_generation: int = 0
+        self._index_version: int = 0
+        """Changes with the contents of the index, which scores are cached for."""
+        self._pool_closed = False
 
     def compose(self) -> ComposeResult:
         with widgets.ContentSwitcher(initial="path-search-fuzzy"):
@@ -206,6 +209,7 @@ class PathSearch(containers.VerticalGroup):
         tree.center_scroll = True
 
     def on_unmount(self) -> None:
+        self._pool_closed = True
         self.cancel_refresh()
         try:
             self.app.workers.cancel_group(self, "watch_paths")
@@ -270,11 +274,14 @@ class PathSearch(containers.VerticalGroup):
                 )
             )
         except (RuntimeError, concurrent.futures.CancelledError):
-            return []
+            if self._pool_closed:
+                return []
+            raise
         return scores
 
     async def search(self, search: str) -> None:
         cache_version = self._cache_version
+        index_version = self._index_version
         self._search_generation += 1
         search_generation = self._search_generation
 
@@ -294,12 +301,24 @@ class PathSearch(containers.VerticalGroup):
 
         if len(display_paths) > 20:
             if (scored_paths := self.search_cache.get(search)) is None:
-                scored_paths = await asyncio.to_thread(
-                    self.fuzzy_match_paths, search, display_paths
-                )
+                try:
+                    scored_paths = await asyncio.to_thread(
+                        self.fuzzy_match_paths, search, display_paths
+                    )
+                except Exception as error:
+                    log(error)
+                    if self.is_attached:
+                        self.notify(
+                            f"Unable to search files: {error}",
+                            title="File search",
+                            severity="error",
+                            markup=False,
+                        )
+                    return
                 if self._cache_version != cache_version or not self.is_attached:
                     return
-                self.search_cache[search] = scored_paths
+                if self._index_version == index_version:
+                    self.search_cache[search] = scored_paths
         else:
             fuzzy_search = self.fuzzy_search
             scored_paths = [
@@ -445,7 +464,11 @@ class PathSearch(containers.VerticalGroup):
         if self.show_tree_picker:
             raise SkipAction()
 
-        elif (highlighted := self.option_list.highlighted) is not None:
+        if not self.loaded:
+            # The options are from before the scan that is running
+            return
+
+        if (highlighted := self.option_list.highlighted) is not None:
             option = self.option_list.options[highlighted]
             if option.id:
                 self.post_message(InsertPath(option.id))
@@ -529,8 +552,11 @@ class PathSearch(containers.VerticalGroup):
             ):
                 self._clear_loading_for(generation)
                 return
-            self.tree_view.path_filter = tree_path_filter
-            self.tree_view.reload()
+            tree_entry = self.tree_view.root.data
+            if tree_entry is not None and tree_entry.path == resolved_root:
+                # Otherwise the tree is about to load another root, with its filter
+                self.tree_view.path_filter = tree_path_filter
+                self.tree_view.reload()
             paths = await directory.scan(
                 root, path_filter=path_filter, add_directories=True
             )
@@ -666,6 +692,9 @@ class PathSearch(containers.VerticalGroup):
         completed = False
         try:
             await self.fuzzy_index.update_paths(paths)
+            # Scores of the old index, including those still being worked out
+            self._index_version += 1
+            self.search_cache.clear()
             if self._cache_version != cache_version or not self.is_attached:
                 return
             with self._unless_closed():

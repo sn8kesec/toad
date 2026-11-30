@@ -62,9 +62,11 @@ This shows the files in your project directory.
         """Recompute path filter and reload the tree for the current path."""
         path = Path(self.path) if isinstance(self.path, str) else self.path
         resolved = await asyncio.to_thread(path.resolve)
-        self.path_filter = await asyncio.to_thread(PathFilter.from_git_root, resolved)
+        path_filter = await asyncio.to_thread(PathFilter.from_git_root, resolved)
         has_cursor = self.cursor_node is not None
         async with self.lock:
+            # A filter only matches paths under its own root
+            self.path_filter = path_filter
             self.reset_node(self.root, str(resolved), DirEntry(self.PATH(resolved)))
         await self.reload()
         if has_cursor:
@@ -73,8 +75,10 @@ This shows the files in your project directory.
 
     async def on_mount(self) -> None:
         path = Path(self.path) if isinstance(self.path, str) else self.path
-        path = await asyncio.to_thread(path.resolve)
-        self.path_filter = await asyncio.to_thread(PathFilter.from_git_root, path)
+        resolved = await asyncio.to_thread(path.resolve)
+        path_filter = await asyncio.to_thread(PathFilter.from_git_root, resolved)
+        if Path(self.path) == path:
+            self.path_filter = path_filter
 
     def filter_paths(self, paths: Iterable[Path]) -> Iterable[Path]:
         """Filter the paths before adding them to the tree.

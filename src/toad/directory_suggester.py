@@ -1,6 +1,5 @@
 import asyncio
 import itertools
-import threading
 from pathlib import Path
 
 from textual.cache import LRUCache
@@ -18,7 +17,8 @@ class ListDirCache:
 
     def __init__(self) -> None:
         self._cache: LRUCache[tuple[str, int], list[Path]] = LRUCache(100)
-        self._lock = threading.Lock()
+        # Held while awaiting, where a threading lock would block the event loop
+        self._lock = asyncio.Lock()
 
     async def listdir(self, path: Path, size: int) -> list[Path]:
         cache_key = (str(path), size)
@@ -31,7 +31,7 @@ class ListDirCache:
             """
             return list(itertools.islice(path.iterdir(), size))
 
-        with self._lock:
+        async with self._lock:
             if cache_key in self._cache:
                 paths = self._cache[cache_key]
             else:

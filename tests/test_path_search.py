@@ -895,3 +895,89 @@ def test_scan_exception_resets_loading_and_keeps_app_running(
         )
 
     drive(make_app(project, mode=None), steps)
+
+
+def test_query_typed_during_a_rescan_gets_the_new_files(
+    project: Path, monkeypatch
+) -> None:
+    """Scores of the old index are not kept for the new one."""
+    for index in range(30):
+        (project / f"widget_{index}.py").write_text("")
+    original_scan = directory.scan
+    hold = asyncio.Event()
+    hold.set()
+
+    async def held_scan(root: Path, **kwargs):
+        await hold.wait()
+        return await original_scan(root, **kwargs)
+
+    monkeypatch.setattr(directory, "scan", held_scan)
+
+    async def steps(pilot) -> None:
+        prompt = pilot.app.screen.conversation.prompt
+        path_search = prompt.path_search
+        await pilot.press("@")
+        await wait_for(
+            pilot,
+            lambda: path_search.loaded and path_search.option_list._cover_widget is None,
+        )
+        hold.clear()
+        (project / "widget_1.py").unlink()
+        (project / "widget_new.py").write_text("")
+        prompt.project_directory_updated()
+        await pilot.pause(0.1)
+        path_search.input.value = "widget"
+        await wait_for(pilot, lambda: "widget" in path_search.search_cache)
+        hold.set()
+        await wait_for(
+            pilot,
+            lambda: path_search.loaded and path_search.option_list._cover_widget is None,
+        )
+        await wait_for(
+            pilot,
+            lambda: "widget" in path_search.search_cache
+            and {"widget_new.py"}
+            <= {path for *_, path in path_search.search_cache["widget"]},
+        )
+        paths = {path for *_, path in path_search.search_cache["widget"]}
+        assert "widget_1.py" not in paths
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_search_failure_is_shown_and_not_cached(project: Path, monkeypatch) -> None:
+    for index in range(30):
+        (project / f"widget_{index}.py").write_text("")
+
+    def fail(self, search, paths):
+        raise RecursionError("too deep")
+
+    async def steps(pilot) -> None:
+        path_search = pilot.app.screen.conversation.prompt.path_search
+        await pilot.press("@")
+        await wait_for(
+            pilot,
+            lambda: path_search.loaded and path_search.option_list._cover_widget is None,
+        )
+        monkeypatch.setattr(PathSearch, "fuzzy_match_paths", fail)
+        path_search.input.value = "widget"
+        await wait_for(pilot, lambda: len(pilot.app._notifications) > 0)
+        assert "widget" not in path_search.search_cache
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_sidebar_file_under_a_symlinked_project(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "file.py").write_text("")
+    link = tmp_path / "link"
+    link.symlink_to(real)
+
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        conversation.set_reactive(type(conversation).project_path, link)
+        conversation.insert_path_into_prompt(real.resolve() / "file.py")
+        assert conversation.prompt.text == "@file.py "
+
+    drive(make_app(link, mode=None), steps)
