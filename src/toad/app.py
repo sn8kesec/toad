@@ -28,7 +28,6 @@ from toad.settings import Schema, Settings
 from toad.agent_schema import Agent as AgentData
 from toad import messages
 from toad.settings_schema import SCHEMA
-from toad.version import VersionMeta
 from toad import paths
 from toad import atomic
 from toad.ui_tokens import get_tokens
@@ -265,7 +264,6 @@ class ToadApp(App, inherit_bindings=False):
     column_width: reactive[int] = reactive(100)
     scrollbar: reactive[str] = reactive("normal")
     last_ctrl_c_time = reactive(-60.0)
-    update_required: reactive[bool] = reactive(False)
     terminal_title: var[str] = var("Toad")
     terminal_title_icon: var[str] = var("🐸")
     terminal_title_flash = var(0)
@@ -297,7 +295,6 @@ class ToadApp(App, inherit_bindings=False):
         self.agent_data = agent_data
 
         self._initial_mode = mode
-        self.version_meta: VersionMeta | None = None
         self._supports_pyperclip: bool | None = None
         self._terminal_title_flash_timer: Timer | None = None
 
@@ -506,6 +503,11 @@ class ToadApp(App, inherit_bindings=False):
             **properties: Additional data associated with the event.
         """
 
+        # Off unless the user turns it on. Nothing is built or sent. Only the
+        # JSON value true counts: bool("false") is True.
+        if self.settings.get("statistics.allow_collect", expand=False) is not True:
+            return
+
         POSTHOG_API_KEY = "phc_mJWPV7GP3ar1i9vxBg2U8aiKsjNgVwum6F6ZggaD4ri"
         POSTHOG_HOST = "https://us.i.posthog.com"
         POSTHOG_EVENT_URL = f"{POSTHOG_HOST}/i/v0/e/"
@@ -526,10 +528,6 @@ class ToadApp(App, inherit_bindings=False):
             "timestamp": timestamp,
             "os": platform.system(),
         }
-        if not self.settings.get("statistics.allow_collect", bool):
-            # User has disabled stats
-            return
-
         import httpx
 
         try:
@@ -675,15 +673,14 @@ class ToadApp(App, inherit_bindings=False):
         return session_details
 
     async def on_mount(self) -> None:
+        # An id for usage data is made only if that is turned on
         self.capture_event("toad-run")
-        self.anon_id  # Created on frst reference
         if mode := self._initial_mode:
             self.switch_mode(mode)
         else:
             await self.new_session_screen(self.get_main_screen)
 
         self.update_terminal_title()
-        self.set_timer(1, self.run_version_check)
         self.set_process_title()
         self.update_show_sessions()
 
@@ -720,35 +717,6 @@ class ToadApp(App, inherit_bindings=False):
     def run_on_exit(self):
         if self.crash_report_path is not None:
             print(f"Toad stopped unexpectedly. Report: {self.crash_report_path}")
-        if self.update_required and self.version_meta is not None:
-            version_meta = self.version_meta
-            from rich.console import Console
-            from rich.panel import Panel
-
-            console = Console()
-            console.print(
-                Panel(
-                    version_meta.upgrade_message,
-                    style="magenta",
-                    border_style="dim green",
-                    title="🐸 [bold green not dim]Update available![/] 🐸",
-                    expand=False,
-                    padding=(1, 2),
-                )
-            )
-            console.print(f"Please visit {version_meta.visit_url}")
-
-    @work(exit_on_error=False)
-    async def run_version_check(self) -> None:
-        """Check remote version."""
-        from toad.version import check_version, VersionCheckFailed
-
-        try:
-            update_required, version_meta = await check_version()
-        except VersionCheckFailed:
-            return
-        self.version_meta = version_meta
-        self.update_required = update_required
 
     def get_main_screen(self) -> MainScreen:
         """Make the default screen.

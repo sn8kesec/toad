@@ -55,3 +55,8 @@ dev = [
     "pytest-xdist>=3.8.0",
     "textual-dev>=1.8.0",
 ]
+
+[tool.pytest.ini_options]
+# A test that hangs prints the stack of every thread after this many seconds,
+# so a CI run that times out names the test.
+faulthandler_timeout = 180

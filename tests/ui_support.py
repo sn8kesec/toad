@@ -80,7 +80,6 @@ def stub_side_effects(setattr: Callable[[object, str, Any], None]) -> SideEffect
 
     for method in (
         "capture_event",
-        "run_version_check",
         "set_process_title",
         "system_notify",
         "copy_to_clipboard",
