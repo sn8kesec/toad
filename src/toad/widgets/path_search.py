@@ -13,6 +13,7 @@ from typing import Sequence
 
 
 from textual import on
+from textual._context import NoActiveAppError
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual import work
@@ -154,7 +155,7 @@ class PathSearch(containers.VerticalGroup):
         return PathFuzzySearch(case_sensitive=False)
 
     root: var[Path] = var(Path("./"))
-    paths: var[list[Path]] = var(list)
+    paths: var[list[Path]] = var(list, always_update=True)
     display_paths: var[list[str]] = var(list)
     filtered_path_indices: var[list[int]] = var(list)
     loaded = var(False)
@@ -177,6 +178,8 @@ class PathSearch(containers.VerticalGroup):
         self.search_cache: LRUCache[str, list[tuple[float, Sequence[int], str]]] = (
             LRUCache(1024)
         )
+        self._refresh_generation: int = 0
+        self._cache_version: int = 0
 
     def compose(self) -> ComposeResult:
         with widgets.ContentSwitcher(initial="path-search-fuzzy"):
@@ -198,6 +201,37 @@ class PathSearch(containers.VerticalGroup):
         tree = self.tree_view
         tree.guide_depth = 2
         tree.center_scroll = True
+
+    def on_unmount(self) -> None:
+        self.cancel_refresh()
+
+    def invalidate(self) -> None:
+        """Mark cached paths as stale so the next open refreshes."""
+        self._cache_version += 1
+        self.loaded = False
+        self.search_cache.clear()
+
+    def cancel_refresh(self) -> None:
+        """Cancel any in-flight path scan."""
+        try:
+            self.app.workers.cancel_group(self, "refresh_paths")
+        except NoActiveAppError:
+            pass
+
+    def watch_root(self, old_root: Path, new_root: Path) -> None:
+        if old_root != new_root:
+            self.cancel_refresh()
+            try:
+                self.app.workers.cancel_group(self, "watch_paths")
+                self.app.workers.cancel_group(self, "update_paths")
+            except NoActiveAppError:
+                pass
+            self.invalidate()
+            self.display_paths = []
+            if self.is_mounted:
+                with self._unless_closed():
+                    self.option_list.clear_options()
+                    self.option_list.set_loading(False)
 
     def watch_show_tree_picker(self, show_tree_picker: bool) -> None:
         content_switcher = self.query_one(widgets.ContentSwitcher)
@@ -401,10 +435,11 @@ class PathSearch(containers.VerticalGroup):
 
     def reset(self) -> None:
         """Reset and focus input."""
+        self.show_tree_picker = False
         self.input.clear()
         self.input.focus()
 
-    @work(exclusive=True)
+    @work(exclusive=True, group="refresh_paths")
     async def refresh_paths(self):
         with self._unless_closed():
             await self._refresh_paths()
@@ -424,16 +459,37 @@ class PathSearch(containers.VerticalGroup):
                 raise
 
     async def _refresh_paths(self) -> None:
-        self.option_list.set_loading(True)
+        self._refresh_generation += 1
+        generation = self._refresh_generation
+        cache_version = self._cache_version
         root = self.root
+        self.loaded = False
+        self.search_cache.clear()
+        self.option_list.set_loading(True)
         try:
             path_filter = await asyncio.to_thread(self.get_path_filter, root)
+            if (
+                self._refresh_generation != generation
+                or self._cache_version != cache_version
+                or self.root != root
+            ):
+                if self._refresh_generation == generation:
+                    self.option_list.set_loading(False)
+                return
             self.tree_view.path_filter = path_filter
             self.tree_view.clear()
             self.tree_view.reload()
             paths = await directory.scan(
                 root, path_filter=path_filter, add_directories=True
             )
+            if (
+                self._refresh_generation != generation
+                or self._cache_version != cache_version
+                or self.root != root
+            ):
+                if self._refresh_generation == generation:
+                    self.option_list.set_loading(False)
+                return
 
             def make_absolute(paths: list[Path]) -> list[Path]:
                 """Make all paths absolute.
@@ -448,10 +504,19 @@ class PathSearch(containers.VerticalGroup):
                 return [path.absolute() for path in paths]
 
             paths = await asyncio.to_thread(make_absolute, paths)
-            self.root = root
+            if (
+                self._refresh_generation != generation
+                or self._cache_version != cache_version
+                or self.root != root
+            ):
+                if self._refresh_generation == generation:
+                    self.option_list.set_loading(False)
+                return
             self.paths = paths
-        except Exception:
-            self.option_list.set_loading(False)
+            self.loaded = True
+        except BaseException:
+            if self._refresh_generation == generation:
+                self.option_list.set_loading(False)
             raise
 
     def highlight_path(self, path: str) -> PathContent:
@@ -466,12 +531,13 @@ class PathSearch(containers.VerticalGroup):
             content.plain, list(content.spans), cell_length=content.cell_length
         )
 
-    @work(description="watch_paths")
+    @work(exclusive=True, group="watch_paths", description="watch_paths")
     async def watch_paths(self, paths: list[Path]) -> None:
         with self._unless_closed():
             await self._show_paths(paths)
 
     async def _show_paths(self, paths: list[Path]) -> None:
+        root = self.root
 
         def path_display(path: Path) -> str:
             try:
@@ -479,38 +545,47 @@ class PathSearch(containers.VerticalGroup):
             except OSError:
                 is_directory = False
             if is_directory:
-                return str(path.relative_to(self.root)) + "/"
+                return str(path.relative_to(root)) + "/"
             else:
-                return str(path.relative_to(self.root))
+                return str(path.relative_to(root))
 
         def make_display_paths() -> list[str]:
             display_paths = sorted(map(path_display, paths), key=str.lower)
             display_paths.sort(key=lambda path: path.count("/"))
             return display_paths
 
-        self.display_paths = await asyncio.to_thread(make_display_paths)
+        display_paths = await asyncio.to_thread(make_display_paths)
+        if self.root != root:
+            return
+        self.display_paths = display_paths
 
         self.option_list.highlighted = None
         self._update_paths(self.display_paths)
 
-        self.option_list.set_options(
-            [
-                Option(self.highlight_path(path), id=path)
-                for path in self.display_paths[:100]
-            ]
-        )
-        with self.option_list.prevent(OptionList.OptionHighlighted):
-            self.option_list.highlighted = 0
+        if not self.input.value:
+            self.option_list.set_options(
+                [
+                    Option(self.highlight_path(path), id=path)
+                    for path in self.display_paths[:100]
+                ]
+            )
+            with self.option_list.prevent(OptionList.OptionHighlighted):
+                self.option_list.highlighted = 0
 
-        self.post_message(PromptSuggestion(""))
+            self.post_message(PromptSuggestion(""))
 
-    @work(description="update_paths")
+    @work(exclusive=True, group="update_paths", description="update_paths")
     async def _update_paths(self, paths: list[str]) -> None:
         """Update the paths index.
 
         Args:
             paths: A list of paths.
         """
+        cache_version = self._cache_version
         await self.fuzzy_index.update_paths(paths)
+        if self._cache_version != cache_version:
+            return
         with self._unless_closed():
+            if self.input.value:
+                await self.search(self.input.value)
             self.call_after_refresh(self.option_list.set_loading, False)
