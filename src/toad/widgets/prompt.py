@@ -484,6 +484,7 @@ class Prompt(containers.VerticalGroup):
         super().__init__(name=name, id=id, classes=classes, disabled=disabled)
         self.ask_queue: list[Ask] = []
         self.complete_callback = complete_callback
+        self._path_refresh_token: int = 0
 
     @property
     def text(self) -> str:
@@ -510,8 +511,19 @@ class Prompt(containers.VerticalGroup):
         """Invalidate paths when project path changes; refresh only if open."""
         if old_path != new_path and self.is_mounted:
             self.path_search.invalidate()
+            self._path_refresh_token += 1
             if self.show_path_search:
-                self.call_later(self.path_search.refresh_paths)
+                token = self._path_refresh_token
+                self.call_later(self._refresh_path_search_if_current, token)
+
+    def _refresh_path_search_if_current(self, token: int) -> None:
+        if (
+            self.is_mounted
+            and self.show_path_search
+            and token == self._path_refresh_token
+            and not self.path_search.loaded
+        ):
+            self.path_search.refresh_paths()
 
     def ask(self, ask: Ask) -> None:
         """Show a request above the text prompt, or queue it behind the one on display.
@@ -758,6 +770,7 @@ class Prompt(containers.VerticalGroup):
         )
 
     def watch_show_path_search(self, show: bool) -> None:
+        self._path_refresh_token += 1
         self.prompt_text_area.suggestion = ""
         if show:
             if not self.path_search.loaded:
@@ -771,6 +784,7 @@ class Prompt(containers.VerticalGroup):
 
     def project_directory_updated(self) -> None:
         """Called when there may be new files."""
+        self._path_refresh_token += 1
         if self.show_path_search:
             self.path_search.refresh_paths()
         else:

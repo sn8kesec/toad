@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+import threading
 
 from toad import directory
+from toad.fuzzy_index import FuzzyIndex
+from toad.widgets.path_search import PathSearch
 
 from test_ui_contract import drive
 from test_ui_contract import project  # noqa: F401
@@ -341,3 +344,554 @@ def test_unmount_mid_scan_cancels_scan(project: Path, monkeypatch) -> None:
 
     drive(make_app(project, mode=None), steps)
     assert cancelled.is_set()
+
+
+def test_relative_project_path_opens_path_search(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    rel_proj = tmp_path / "rel_proj"
+    (rel_proj / ".git").mkdir(parents=True)
+    (rel_proj / ".gitignore").write_text("*.log\n")
+    (rel_proj / "rel.py").write_text("x = 1\n")
+    (rel_proj / "skip.log").write_text("ignored\n")
+
+    rel_proj_two = tmp_path / "rel_proj_two"
+    rel_proj_two.mkdir()
+    (rel_proj_two / "second.py").write_text("y = 2\n")
+
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        path_search = conversation.prompt.path_search
+
+        await pilot.press("@")
+        await wait_for(
+            pilot,
+            lambda: path_search.loaded and path_search.option_list._cover_widget is None,
+        )
+        assert "rel.py" in path_search.display_paths
+        assert "skip.log" not in path_search.display_paths
+
+        conversation.project_path = Path("rel_proj_two")
+        await wait_for(
+            pilot,
+            lambda: (
+                path_search.loaded
+                and "second.py" in path_search.display_paths
+                and path_search.option_list._cover_widget is None
+            ),
+        )
+        assert "rel.py" not in path_search.display_paths
+
+    drive(make_app(Path("rel_proj"), mode=None), steps)
+
+
+def test_project_path_change_followed_by_close_same_tick_does_not_scan(
+    tmp_path: Path, monkeypatch
+) -> None:
+    proj_a = tmp_path / "proj_a"
+    proj_b = tmp_path / "proj_b"
+    proj_a.mkdir()
+    proj_b.mkdir()
+    (proj_a / "alpha.py").write_text("a = 1\n")
+    (proj_b / "beta.py").write_text("b = 2\n")
+
+    scanned: list[Path] = []
+    original_scan = directory.scan
+
+    async def record_scan(root: Path, **kwargs):
+        scanned.append(root)
+        return await original_scan(root, **kwargs)
+
+    monkeypatch.setattr(directory, "scan", record_scan)
+
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        prompt = conversation.prompt
+        path_search = prompt.path_search
+
+        await pilot.press("@")
+        await wait_for(
+            pilot,
+            lambda: path_search.loaded and path_search.option_list._cover_widget is None,
+        )
+        assert scanned == [proj_a]
+
+        conversation.project_path = proj_b
+        prompt.show_path_search = False
+        await pilot.pause(0.2)
+
+        assert scanned == [proj_a]
+        assert not path_search.loaded
+        assert not prompt.show_path_search
+
+    drive(make_app(proj_a, mode=None), steps)
+
+
+def test_project_path_change_close_reopen_same_tick_scans_once(
+    tmp_path: Path, monkeypatch
+) -> None:
+    proj_a = tmp_path / "proj_a"
+    proj_b = tmp_path / "proj_b"
+    proj_a.mkdir()
+    proj_b.mkdir()
+    (proj_a / "alpha.py").write_text("a = 1\n")
+    (proj_b / "beta.py").write_text("b = 2\n")
+
+    scanned: list[Path] = []
+    original_scan = directory.scan
+
+    async def record_scan(root: Path, **kwargs):
+        scanned.append(root)
+        return await original_scan(root, **kwargs)
+
+    monkeypatch.setattr(directory, "scan", record_scan)
+
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        prompt = conversation.prompt
+        path_search = prompt.path_search
+
+        await pilot.press("@")
+        await wait_for(
+            pilot,
+            lambda: path_search.loaded and path_search.option_list._cover_widget is None,
+        )
+        assert scanned == [proj_a]
+
+        conversation.project_path = proj_b
+        prompt.show_path_search = False
+        prompt.show_path_search = True
+        await wait_for(
+            pilot,
+            lambda: (
+                path_search.loaded
+                and "beta.py" in path_search.display_paths
+                and path_search.option_list._cover_widget is None
+            ),
+        )
+        await pilot.pause(0.2)
+        assert scanned.count(proj_b) == 1
+
+    drive(make_app(proj_a, mode=None), steps)
+
+
+def test_typing_during_slow_rescan_after_root_switch_ignores_old_fuzzy_index(
+    tmp_path: Path, monkeypatch
+) -> None:
+    proj_a = tmp_path / "proj_a"
+    proj_b = tmp_path / "proj_b"
+    proj_a.mkdir()
+    proj_b.mkdir()
+    (proj_a / "alpha_secret.py").write_text("a = 1\n")
+    (proj_b / "beta.py").write_text("b = 2\n")
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+    original_scan = directory.scan
+
+    async def gated_scan(root: Path, **kwargs):
+        if root == proj_b:
+            started.set()
+            await release.wait()
+        return await original_scan(root, **kwargs)
+
+    monkeypatch.setattr(directory, "scan", gated_scan)
+
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        path_search = conversation.prompt.path_search
+
+        await pilot.press("@")
+        await wait_for(
+            pilot,
+            lambda: (
+                path_search.loaded
+                and "alpha_secret.py" in path_search.display_paths
+                and path_search.option_list._cover_widget is None
+            ),
+        )
+
+        conversation.project_path = proj_b
+        await asyncio.wait_for(started.wait(), timeout=2.0)
+
+        await pilot.press(*"alpha")
+        await wait_for(pilot, lambda: path_search.input.value == "alpha")
+        await pilot.pause(0.1)
+        assert list(path_search.option_list.options) == []
+
+        release.set()
+        await wait_for(
+            pilot,
+            lambda: path_search.loaded and path_search.option_list._cover_widget is None,
+        )
+        assert list(path_search.option_list.options) == []
+
+    drive(make_app(proj_a, mode=None), steps)
+
+
+def test_fuzzy_match_paths_over_20_paths_cancel_invalidate_and_unmount(
+    tmp_path: Path, monkeypatch
+) -> None:
+    proj_a = tmp_path / "proj_a"
+    proj_b = tmp_path / "proj_b"
+    proj_a.mkdir()
+    proj_b.mkdir()
+    for index in range(30):
+        (proj_a / f"file_{index:02d}.py").write_text("x = 1\n")
+    (proj_b / "other.py").write_text("y = 2\n")
+
+    original_fuzzy_match = PathSearch.fuzzy_match_paths
+    entered = threading.Event()
+    release = threading.Event()
+
+    def gated_fuzzy_match(self: PathSearch, search: str, paths: list[str]):
+        entered.set()
+        release.wait(10)
+        return original_fuzzy_match(self, search, paths)
+
+    async def steps_invalidate(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        path_search = conversation.prompt.path_search
+
+        await pilot.press("@")
+        await wait_for(
+            pilot,
+            lambda: path_search.loaded and path_search.option_list._cover_widget is None,
+        )
+
+        monkeypatch.setattr(PathSearch, "fuzzy_match_paths", gated_fuzzy_match)
+        path_search.input.value = "file"
+        while not entered.is_set():
+            await asyncio.sleep(0.01)
+
+        conversation.project_path = proj_b
+        release.set()
+        await wait_for(
+            pilot,
+            lambda: (
+                path_search.loaded
+                and "other.py" in path_search.display_paths
+                and path_search.option_list._cover_widget is None
+            ),
+        )
+        await pilot.pause(0.1)
+        assert "file" not in path_search.search_cache
+        option_ids = [option.id for option in path_search.option_list.options]
+        assert not any(option_id and option_id.startswith("file_") for option_id in option_ids)
+
+    try:
+        drive(make_app(proj_a, mode=None), steps_invalidate)
+    finally:
+        release.set()
+
+    entered_unmount = threading.Event()
+    release_unmount = threading.Event()
+
+    def gated_fuzzy_match_unmount(self: PathSearch, search: str, paths: list[str]):
+        entered_unmount.set()
+        release_unmount.wait(10)
+        return original_fuzzy_match(self, search, paths)
+
+    async def steps_unmount(pilot) -> None:
+        app = pilot.app
+        first_mode = app.current_mode
+        assert first_mode is not None
+        path_search = app.screen.conversation.prompt.path_search
+
+        await pilot.press("@")
+        await wait_for(
+            pilot,
+            lambda: path_search.loaded and path_search.option_list._cover_widget is None,
+        )
+
+        monkeypatch.setattr(PathSearch, "fuzzy_match_paths", gated_fuzzy_match_unmount)
+        search_task = asyncio.create_task(path_search.search("file"))
+        while not entered_unmount.is_set():
+            await asyncio.sleep(0.01)
+
+        await app.new_session_screen(app.get_main_screen)
+        await wait_for(pilot, lambda: app.current_mode != first_mode)
+        app.session_tracker.close_session(first_mode)
+        await app.remove_mode(first_mode)
+        await wait_for(
+            pilot,
+            lambda: not path_search.is_attached and path_search.pool._shutdown,
+        )
+
+        release_unmount.set()
+        await asyncio.wait_for(search_task, timeout=2.0)
+        await pilot.pause(0.1)
+        assert pilot.app.is_running and pilot.app.return_code is None
+
+    monkeypatch.setattr(PathSearch, "fuzzy_match_paths", original_fuzzy_match)
+    try:
+        drive(make_app(proj_a, mode=None), steps_unmount)
+    finally:
+        release_unmount.set()
+
+
+def test_invalidation_mid_show_and_update_paths_clears_loading_and_discards_stale_paths(
+    tmp_path: Path, monkeypatch
+) -> None:
+    proj_u2b = tmp_path / "proj_u2b"
+    proj_u2b.mkdir()
+    (proj_u2b / "alpha.py").write_text("a = 1\n")
+
+    u1_started = asyncio.Event()
+    u1_release = asyncio.Event()
+    original_update_paths = FuzzyIndex.update_paths
+    update_calls = 0
+
+    async def gated_update_paths(self: FuzzyIndex, paths: list[str]) -> None:
+        nonlocal update_calls
+        update_calls += 1
+        if update_calls == 1:
+            u1_started.set()
+            await u1_release.wait()
+        await original_update_paths(self, paths)
+
+    monkeypatch.setattr(FuzzyIndex, "update_paths", gated_update_paths)
+
+    async def steps_u2b_close(pilot) -> None:
+        prompt = pilot.app.screen.conversation.prompt
+        path_search = prompt.path_search
+
+        await pilot.press("@")
+        await asyncio.wait_for(u1_started.wait(), timeout=2.0)
+
+        await pilot.press("escape")
+        prompt.project_directory_updated()
+        u1_release.set()
+        await wait_for(
+            pilot,
+            lambda: (
+                not prompt.show_path_search
+                and path_search.option_list._cover_widget is None
+            ),
+        )
+        assert not path_search.loaded
+
+    try:
+        drive(make_app(proj_u2b, mode=None), steps_u2b_close)
+    finally:
+        u1_release.set()
+
+    update_calls = 0
+    u1_started = asyncio.Event()
+    u1_release = asyncio.Event()
+    s2_started = asyncio.Event()
+    s2_release = asyncio.Event()
+    scan_calls = 0
+    original_scan = directory.scan
+
+    async def gated_scan(root: Path, **kwargs):
+        nonlocal scan_calls
+        scan_calls += 1
+        if scan_calls == 2:
+            s2_started.set()
+            await s2_release.wait()
+        return await original_scan(root, **kwargs)
+
+    monkeypatch.setattr(directory, "scan", gated_scan)
+
+    async def steps_generation_isolation(pilot) -> None:
+        prompt = pilot.app.screen.conversation.prompt
+        path_search = prompt.path_search
+
+        await pilot.press("@")
+        await asyncio.wait_for(u1_started.wait(), timeout=2.0)
+
+        await pilot.press("escape")
+        prompt.project_directory_updated()
+        await pilot.press("@")
+        await asyncio.wait_for(s2_started.wait(), timeout=2.0)
+
+        u1_release.set()
+        await pilot.pause(0.1)
+        assert path_search.option_list._cover_widget is not None
+
+        s2_release.set()
+        await wait_for(
+            pilot,
+            lambda: path_search.loaded and path_search.option_list._cover_widget is None,
+        )
+
+    try:
+        drive(make_app(proj_u2b, mode=None), steps_generation_isolation)
+    finally:
+        u1_release.set()
+        s2_release.set()
+
+    monkeypatch.setattr(FuzzyIndex, "update_paths", original_update_paths)
+    monkeypatch.setattr(directory, "scan", original_scan)
+
+    proj_u9 = tmp_path / "proj_u9"
+    proj_u9.mkdir()
+    old_file = proj_u9 / "old.py"
+    old_file.write_text("old = 1\n")
+
+    show_entered = threading.Event()
+    show_release = threading.Event()
+    original_to_thread = asyncio.to_thread
+    hooked = False
+
+    async def gated_to_thread(func, /, *args, **kwargs):
+        nonlocal hooked
+        if not hooked and getattr(func, "__name__", None) == "make_display_paths":
+            hooked = True
+
+            def wrapped():
+                show_entered.set()
+                show_release.wait(10)
+                return func()
+
+            return await original_to_thread(wrapped)
+        return await original_to_thread(func, *args, **kwargs)
+
+    async def steps_u9(pilot) -> None:
+        prompt = pilot.app.screen.conversation.prompt
+        path_search = prompt.path_search
+        monkeypatch.setattr(asyncio, "to_thread", gated_to_thread)
+
+        await pilot.press("@")
+        while not show_entered.is_set():
+            await asyncio.sleep(0.01)
+
+        await pilot.press("escape")
+        assert not prompt.show_path_search
+        old_file.unlink()
+        (proj_u9 / "new.py").write_text("new = 2\n")
+        prompt.project_directory_updated()
+        assert path_search._cache_version > 0
+        show_release.set()
+
+        await wait_for(
+            pilot,
+            lambda: (
+                not prompt.show_path_search
+                and path_search.option_list._cover_widget is None
+            ),
+        )
+        await pilot.pause(0.1)
+        assert "old.py" not in path_search.display_paths
+        assert path_search.option_list._cover_widget is None
+
+    try:
+        drive(make_app(proj_u9, mode=None), steps_u9)
+    finally:
+        show_release.set()
+
+
+def test_project_directory_tree_updates_path_filter_on_root_switch(
+    tmp_path: Path,
+) -> None:
+    proj_a = tmp_path / "proj_a"
+    proj_b = tmp_path / "proj_b"
+    proj_c = tmp_path / "proj_c"
+    for proj in (proj_a, proj_b, proj_c):
+        (proj / ".git").mkdir(parents=True)
+    (proj_a / ".gitignore").write_text("*.log\n")
+    (proj_a / "keep.tmp").write_text("a\n")
+    (proj_a / "skip.log").write_text("b\n")
+
+    (proj_b / ".gitignore").write_text("*.tmp\n")
+    (proj_b / "keep.log").write_text("c\n")
+    (proj_b / "skip.tmp").write_text("d\n")
+
+    (proj_c / "gamma.py").write_text("e\n")
+
+    def tree_labels(tree) -> set[str]:
+        return {str(child.label) for child in tree.root.children}
+
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        prompt = conversation.prompt
+        path_search = prompt.path_search
+        tree = path_search.tree_view
+
+        await pilot.press("@")
+        await pilot.press("tab")
+        await wait_for(
+            pilot,
+            lambda: (
+                path_search.show_tree_picker
+                and "keep.tmp" in tree_labels(tree)
+            ),
+        )
+        assert "skip.log" not in tree_labels(tree)
+
+        conversation.project_path = proj_b
+        await wait_for(
+            pilot,
+            lambda: (
+                tree.root.data is not None
+                and tree.root.data.path == proj_b.resolve()
+                and "keep.log" in tree_labels(tree)
+            ),
+        )
+        assert "skip.tmp" not in tree_labels(tree)
+
+        await pilot.press("escape")
+        await wait_for(pilot, lambda: not prompt.show_path_search)
+
+        conversation.project_path = proj_a
+        await pilot.press("@")
+        await pilot.press("tab")
+        await wait_for(pilot, lambda: "keep.tmp" in tree_labels(tree))
+
+        conversation.project_path = proj_b
+        conversation.project_path = proj_c
+        await wait_for(
+            pilot,
+            lambda: (
+                tree.root.data is not None
+                and tree.root.data.path == proj_c.resolve()
+                and "gamma.py" in tree_labels(tree)
+            ),
+        )
+        assert "keep.log" not in tree_labels(tree)
+
+    drive(make_app(proj_a, mode=None), steps)
+
+
+def test_scan_exception_resets_loading_and_keeps_app_running(
+    project: Path, monkeypatch
+) -> None:
+    original_scan = directory.scan
+    should_fail = True
+
+    async def flaky_scan(root: Path, **kwargs):
+        if should_fail:
+            raise RuntimeError("disk [on] fire")
+        return await original_scan(root, **kwargs)
+
+    monkeypatch.setattr(directory, "scan", flaky_scan)
+
+    async def steps(pilot) -> None:
+        nonlocal should_fail
+        prompt = pilot.app.screen.conversation.prompt
+        path_search = prompt.path_search
+
+        await pilot.press("@")
+        await wait_for(
+            pilot,
+            lambda: path_search.option_list._cover_widget is None,
+        )
+        await pilot.pause(0.1)
+        assert pilot.app.is_running and pilot.app.return_code is None
+        assert not path_search.loaded
+        assert path_search.option_list._cover_widget is None
+
+        should_fail = False
+        await pilot.press("escape")
+        await wait_for(pilot, lambda: not prompt.show_path_search)
+        await pilot.press("@")
+        await wait_for(
+            pilot,
+            lambda: (
+                path_search.loaded
+                and "src/main.py" in path_search.display_paths
+                and path_search.option_list._cover_widget is None
+            ),
+        )
+
+    drive(make_app(project, mode=None), steps)

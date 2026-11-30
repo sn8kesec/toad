@@ -145,5 +145,93 @@ def test_scan_job_accounting_when_scan_directory_raises(
 
     monkeypatch.setattr(directory.ScanJob, "_scan_directory", failing_scan)
 
+    with pytest.raises(RuntimeError, match="boom"):
+        asyncio.run(directory.scan(tmp_path, max_duration=1.0))
+
+
+def test_scan_tolerates_ioerror_and_permission_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "good.py").write_text("ok = 1\n")
+    bad_dir = tmp_path / "bad_dir"
+    bad_dir.mkdir()
+    original_iterdir = Path.iterdir
+
+    def gated_iterdir(self: Path):
+        if self == bad_dir:
+            raise PermissionError("denied")
+        return original_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", gated_iterdir)
+
     results = asyncio.run(directory.scan(tmp_path, max_duration=1.0))
     assert results == [tmp_path / "good.py"]
+
+
+def test_scan_worker_exception_does_not_deadlock_with_queued_items(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    subdirs = [tmp_path / f"dir_{index}" for index in range(6)]
+    for subdir in subdirs:
+        subdir.mkdir()
+        (subdir / "file.py").write_text("x = 1\n")
+
+    failing_dirs = set(subdirs[:5])
+    original_scan_directory = directory.ScanJob._scan_directory
+
+    def failing_scan(self, root: Path, path_filter: PathFilter | None = None):
+        if root in failing_dirs:
+            raise RuntimeError("worker boom")
+        return original_scan_directory(self, root, path_filter)
+
+    monkeypatch.setattr(directory.ScanJob, "_scan_directory", failing_scan)
+
+    async def run_no_timeout() -> None:
+        with pytest.raises(RuntimeError, match="worker boom"):
+            await asyncio.wait_for(
+                directory.scan(tmp_path, max_duration=None),
+                timeout=1.0,
+            )
+
+    asyncio.run(run_no_timeout())
+
+    blocked_entered = threading.Event()
+    release = threading.Event()
+
+    def blocked_and_failing_scan(self, root: Path, path_filter: PathFilter | None = None):
+        if root == subdirs[0]:
+            blocked_entered.set()
+            release.wait(10)
+            return [], []
+        if root == subdirs[1]:
+            while not blocked_entered.is_set():
+                if release.is_set():
+                    break
+            raise RuntimeError("fast boom")
+        return original_scan_directory(self, root, path_filter)
+
+    monkeypatch.setattr(directory.ScanJob, "_scan_directory", blocked_and_failing_scan)
+
+    async def run_with_blocked_sibling() -> None:
+        try:
+            with pytest.raises(RuntimeError, match="fast boom"):
+                await asyncio.wait_for(
+                    directory.scan(tmp_path, max_duration=5.0),
+                    timeout=1.0,
+                )
+        finally:
+            release.set()
+
+    asyncio.run(run_with_blocked_sibling())
+
+
+def test_scan_root_exception_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def failing_scan(self, root: Path, path_filter: PathFilter | None = None):
+        raise RuntimeError("root boom")
+
+    monkeypatch.setattr(directory.ScanJob, "_scan_directory", failing_scan)
+
+    with pytest.raises(RuntimeError, match="root boom"):
+        asyncio.run(directory.scan(tmp_path, max_duration=1.0))

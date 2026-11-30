@@ -24,6 +24,7 @@ class ScanJob:
         path_filter: PathFilter | None = None,
         add_directories=False,
         cancel_event: threading.Event | None = None,
+        on_error: Callable[[Exception], None] | None = None,
     ) -> None:
         self.queue = queue
         self.results = results
@@ -31,6 +32,7 @@ class ScanJob:
         self.path_filter = path_filter
         self.add_directories = add_directories
         self.cancel_event = cancel_event
+        self.on_error = on_error
         self._task: asyncio.Task[None] | None = None
 
     def start(self) -> asyncio.Task[None]:
@@ -71,6 +73,10 @@ class ScanJob:
                         await queue.put(path)
                 except asyncio.QueueShutDown:
                     break
+            except Exception as error:
+                if self.on_error is not None:
+                    self.on_error(error)
+                raise
             finally:
                 queue.task_done()
 
@@ -130,6 +136,21 @@ async def scan(
     queue: asyncio.Queue[Path] = asyncio.Queue()
     results: list[Path] = []
     cancel_event = threading.Event()
+    first_error: Exception | None = None
+    tasks: list[asyncio.Task[None]] = []
+
+    def on_job_error(error: Exception) -> None:
+        nonlocal first_error
+        if cancel_event.is_set():
+            return
+        first_error = error
+        cancel_event.set()
+        queue.shutdown(immediate=True)
+        current_task = asyncio.current_task()
+        for task in tasks:
+            if task is not current_task and not task.done():
+                task.cancel()
+
     jobs = [
         ScanJob(
             f"scan-job #{index}",
@@ -138,10 +159,10 @@ async def scan(
             path_filter=path_filter,
             add_directories=add_directories,
             cancel_event=cancel_event,
+            on_error=on_job_error,
         )
         for index in range(max_simultaneous)
     ]
-    tasks: list[asyncio.Task[None]] = []
     try:
         await queue.put(root)
         tasks = [job.start() for job in jobs]
@@ -160,6 +181,8 @@ async def scan(
             job.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+    if first_error is not None:
+        raise first_error
     return results
 
 
