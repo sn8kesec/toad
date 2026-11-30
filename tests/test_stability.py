@@ -59,6 +59,8 @@ FIXED = {
     "no_options",
     "double_enter",
     "typing_answers_permission",
+    "scan_at_launch",
+    "scan_ignores_cancel",
 }
 
 TIMEOUT = 60

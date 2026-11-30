@@ -468,9 +468,13 @@ class Conversation(containers.Vertical):
         return completes
 
     def insert_path_into_prompt(self, path: Path) -> None:
+        project_path = Path(self.project_path)
+        # The tree has resolved paths, which a project path may not be
+        if not path.is_relative_to(project_path):
+            project_path = project_path.resolve()
         try:
-            insert_path_text = str(path.relative_to(self.project_path))
-        except Exception:
+            insert_path_text = str(path.relative_to(project_path))
+        except ValueError:
             self.app.bell()
             return
 
@@ -581,6 +585,7 @@ class Conversation(containers.Vertical):
         event.stop()
         if self.turn is None or self.turn == "client":
             self.post_message(messages.ProjectDirectoryUpdated())
+            self.prompt.files_changed()
         else:
             self._directory_changed = True
 
