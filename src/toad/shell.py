@@ -146,9 +146,19 @@ class Shell:
             text = f"\x1b[200~{text}\x1b[201~"
         await self.write(f"{text}\n", hide_echo=True)
 
+    def _on_task_done(self, _task: asyncio.Task[None]) -> None:
+        self.master = None
+        if not self._finished:
+            self._finished = True
+            self._ready_event.set()
+            self.conversation.post_message(ShellFinished())
+        else:
+            self._ready_event.set()
+
     def start(self) -> None:
         assert self._task is None
         self._task = asyncio.create_task(self.run(), name=repr(self))
+        self._task.add_done_callback(self._on_task_done)
         log("shell starting")
 
     async def interrupt(self) -> None:

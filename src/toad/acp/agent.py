@@ -53,6 +53,24 @@ def _signal_process_group(
                 process.terminate()
 
 
+async def _wait_pgid_gone(pgid: int, timeout: float) -> bool:
+    """Poll until no process remains in `pgid`, returning True once gone."""
+    if os.name != "posix" or pgid <= 0:
+        return True
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while True:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return True
+        except (PermissionError, OSError):
+            return False
+        if loop.time() >= deadline:
+            return False
+        await asyncio.sleep(0.02)
+
+
 class Mode(NamedTuple):
     """An agent mode."""
 
@@ -252,6 +270,8 @@ class Agent(AgentBase):
             )
         except OSError:
             pass
+        if self._stopping:
+            return
         self._agent_task = asyncio.create_task(self._run_agent())
 
     def _register_request_calls(
@@ -677,34 +697,90 @@ class Agent(AgentBase):
                     return b""
 
     async def _terminate_process(self, process: asyncio.subprocess.Process) -> None:
-        """Terminate the agent process group, escalating to SIGKILL on timeout."""
+        """Terminate the agent process group, escalating to SIGKILL on timeout or surviving members."""
         if process.returncode is not None:
             return
+        pgid = process.pid
         _signal_process_group(process, signal.SIGTERM)
+
+        wait_task = asyncio.create_task(process.wait())
+        killed_pg = False
         try:
-            await asyncio.wait_for(process.wait(), timeout=STOP_TIMEOUT_SECONDS)
-        except TimeoutError:
-            _signal_process_group(process, signal.SIGKILL)
-            with suppress(TimeoutError, OSError):
-                await asyncio.wait_for(process.wait(), timeout=1.0)
+            loop = asyncio.get_running_loop()
+            stop_deadline = loop.time() + STOP_TIMEOUT_SECONDS
+            grace_deadline: float | None = None
+
+            while not wait_task.done():
+                now = loop.time()
+                if now >= stop_deadline:
+                    break
+                if os.name == "posix" and pgid > 0 and process.returncode is not None:
+                    if grace_deadline is None:
+                        grace_deadline = now + 0.2
+                    try:
+                        os.killpg(pgid, 0)
+                    except (ProcessLookupError, PermissionError, OSError):
+                        pass
+                    else:
+                        if now >= grace_deadline:
+                            with suppress(ProcessLookupError, PermissionError, OSError):
+                                os.killpg(pgid, signal.SIGKILL)
+                            killed_pg = True
+                            break
+                step = (
+                    0.02
+                    if process.returncode is not None
+                    else min(0.05, max(0.0, stop_deadline - now))
+                )
+                done, _ = await asyncio.wait({wait_task}, timeout=step)
+                if done:
+                    break
+
+            if not wait_task.done():
+                if not killed_pg:
+                    if os.name == "posix" and pgid > 0:
+                        with suppress(ProcessLookupError, PermissionError, OSError):
+                            os.killpg(pgid, signal.SIGKILL)
+                        killed_pg = True
+                    elif process.returncode is None:
+                        with suppress(ProcessLookupError, OSError):
+                            process.kill()
+                with suppress(TimeoutError, OSError):
+                    await asyncio.wait_for(asyncio.shield(wait_task), timeout=1.0)
+        finally:
+            if not wait_task.done():
+                wait_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await wait_task
+
+        if os.name == "posix" and pgid > 0:
+            if not killed_pg and not await _wait_pgid_gone(pgid, 0.2):
+                with suppress(ProcessLookupError, PermissionError, OSError):
+                    os.killpg(pgid, signal.SIGKILL)
+                await _wait_pgid_gone(pgid, 0.5)
+            elif killed_pg:
+                await _wait_pgid_gone(pgid, 0.5)
 
     async def _run_agent(self) -> None:
         """Task to communicate with the agent subprocess."""
+        if self._stopping:
+            return
 
         PIPE = asyncio.subprocess.PIPE
         env = os.environ.copy()
         env["TOAD_CWD"] = str(Path("./").absolute())
 
         if (command := self.command) is None:
-            self.post_message(
-                AgentFail("Failed to start agent; no run command for this OS")
-            )
+            if not self._stopping:
+                self.post_message(
+                    AgentFail("Failed to start agent; no run command for this OS")
+                )
             return
         spawn_kwargs: dict[str, Any] = {}
         if os.name == "posix":
             spawn_kwargs["start_new_session"] = True
         try:
-            process = self._process = await asyncio.create_subprocess_shell(
+            process = await asyncio.create_subprocess_shell(
                 command,
                 stdin=PIPE,
                 stdout=PIPE,
@@ -715,7 +791,17 @@ class Agent(AgentBase):
                 **spawn_kwargs,
             )
         except Exception as error:
-            self.post_message(AgentFail("Failed to start agent", details=str(error)))
+            if not self._stopping:
+                self.post_message(AgentFail("Failed to start agent", details=str(error)))
+            return
+
+        self._process = process
+        if self._stopping:
+            try:
+                await self._terminate_process(process)
+            finally:
+                self._process = None
+                self._fail_pending_calls("Agent stopped", "Agent was stopped")
             return
 
         self._task = asyncio.create_task(self.run())
@@ -848,20 +934,19 @@ class Agent(AgentBase):
     async def stop(self) -> None:
         """Gracefully stop the process."""
         self._stopping = True
-        process = self._process
-
-        if self.session_pk is not None:
-            db = DB()
-            await db.session_update_last_used(self.session_pk)
-
-        process = process or self._process
-        if process is not None and process.returncode is None:
-            await self._terminate_process(process)
 
         if (task := self._task) is not None and not task.done():
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
+
+        process = self._process
+        if process is not None and process.returncode is None:
+            await self._terminate_process(process)
+
+        if self.session_pk is not None:
+            db = DB()
+            await db.session_update_last_used(self.session_pk)
 
         if (agent_task := self._agent_task) is not None and not agent_task.done():
             done, _ = await asyncio.wait(
@@ -887,32 +972,35 @@ class Agent(AgentBase):
                 else:
                     # Load existing session
                     if not self.agent_capabilities.get("loadSession", False):
-                        self.post_message(
-                            AgentFail(
-                                "Resume not supported",
-                                f"{self._agent_data['name']} does not currently support resuming sessions.",
-                                help="no_resume",
+                        if not self._stopping:
+                            self.post_message(
+                                AgentFail(
+                                    "Resume not supported",
+                                    f"{self._agent_data['name']} does not currently support resuming sessions.",
+                                    help="no_resume",
+                                )
                             )
-                        )
                         return
                     await self.acp_load_session()
                     if self.session_pk is not None:
                         db = DB()
                         await db.session_update_last_used(self.session_pk)
             except jsonrpc.APIError as error:
-                if isinstance(error.data, dict):
-                    reason = str(
-                        error.data.get("reason") or "Failed to initialize agent"
-                    )
-                    details = str(
-                        error.data.get("details") or error.data.get("error") or ""
-                    )
-                else:
-                    reason = "Failed to initialize agent"
-                    details = ""
-                self.post_message(AgentFail(reason, details))
+                if not self._stopping:
+                    if isinstance(error.data, dict):
+                        reason = str(
+                            error.data.get("reason") or "Failed to initialize agent"
+                        )
+                        details = str(
+                            error.data.get("details") or error.data.get("error") or ""
+                        )
+                    else:
+                        reason = "Failed to initialize agent"
+                        details = ""
+                    self.post_message(AgentFail(reason, details))
 
-        self.post_message(AgentReady())
+        if not self._stopping:
+            self.post_message(AgentReady())
 
     async def send_prompt(self, prompt: str) -> str | None:
         """Send a prompt to the agent.

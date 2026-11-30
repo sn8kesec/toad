@@ -8,20 +8,23 @@ from pathlib import Path
 import shlex
 import signal
 import sys
+import time
 from typing import Any
 
-import psutil
+import psutil  # type: ignore[import-untyped]
 import pytest
 
 from toad import constants, jsonrpc
 from toad.acp import api
 from toad.acp.agent import Agent, MAX_LINE_BYTES
 from toad.acp.api import API
-from toad.agent import AgentFail
+from toad.agent import AgentFail, AgentReady
+from toad.agent_schema import Agent as AgentData
 from toad.shell import Shell, ShellFinished
 
 _REAL_CREATE_SUBPROCESS_SHELL = asyncio.create_subprocess_shell
 _REAL_AGENT_START = Agent.start
+_REAL_SHELL_START = Shell.start
 
 
 @dataclass
@@ -45,7 +48,24 @@ class _DummyMessageTarget:
 
 
 def _make_agent(tmp_path: Path, command: str = "true") -> Agent:
-    return Agent(tmp_path, {"name": "Fake", "run_command": {"*": command}}, None)
+    agent_data: AgentData = {
+        "identity": "fake.test",
+        "name": "Fake",
+        "short_name": "fake",
+        "url": "https://example.invalid",
+        "protocol": "acp",
+        "type": "coding",
+        "author_name": "Test",
+        "author_url": "https://example.invalid",
+        "publisher_name": "Test",
+        "publisher_url": "https://example.invalid",
+        "description": "Fake agent for tests",
+        "tags": [],
+        "help": "",
+        "run_command": {"*": command},
+        "actions": {},
+    }
+    return Agent(tmp_path, agent_data, None)
 
 
 def test_agent_init_is_loop_free_and_stop_without_start(tmp_path: Path) -> None:
@@ -69,7 +89,9 @@ def test_send_fails_immediately_when_not_running_or_write_fails(tmp_path: Path) 
 
         with pytest.raises(jsonrpc.APIError) as exc_info:
             await call.wait()
+        assert isinstance(exc_info.value.data, dict)
         details = exc_info.value.data["details"]
+        assert isinstance(details, str)
         assert "[" not in details and "]" not in details
         assert call.id not in agent._pending_calls
         assert call.id not in API._calls
@@ -91,7 +113,9 @@ def test_send_fails_immediately_when_not_running_or_write_fails(tmp_path: Path) 
 
         with pytest.raises(jsonrpc.APIError) as exc_info2:
             await call2.wait()
+        assert isinstance(exc_info2.value.data, dict)
         details2 = exc_info2.value.data["details"]
+        assert isinstance(details2, str)
         assert "[" not in details2 and "]" not in details2
         assert call2.id not in agent._pending_calls
         assert call2.id not in API._calls
@@ -362,5 +386,169 @@ def test_shell_run_cancellation_sets_ready_and_terminates_process(
         assert any(isinstance(msg, ShellFinished) for msg in target.messages)
         await asyncio.wait_for(process.wait(), timeout=2.0)
         assert process.returncode is not None
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process groups")
+def test_agent_stop_kills_sigterm_trapping_grandchild_when_parent_exits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        asyncio, "create_subprocess_shell", _REAL_CREATE_SUBPROCESS_SHELL
+    )
+    monkeypatch.setattr(Agent, "start", _REAL_AGENT_START)
+    monkeypatch.setattr(constants, "ACP_INITIALIZE", False)
+
+    pid_file = tmp_path / "grandchild.pid"
+    ready_file = tmp_path / "parent.ready"
+    grandchild_script = tmp_path / "grandchild.py"
+    parent_script = tmp_path / "parent.py"
+    grandchild_script.write_text(
+        "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)",
+        "utf-8",
+    )
+    parent_script.write_text(
+        f"import pathlib, time; pathlib.Path({str(ready_file)!r}).write_text('1'); time.sleep(60)",
+        "utf-8",
+    )
+    command = (
+        f"({shlex.quote(sys.executable)} {shlex.quote(str(grandchild_script))} "
+        f"& echo $! > {shlex.quote(str(pid_file))}); "
+        f"exec {shlex.quote(sys.executable)} {shlex.quote(str(parent_script))}"
+    )
+
+    async def run() -> None:
+        target = _DummyMessageTarget()
+        agent = _make_agent(tmp_path, command=command)
+        await agent.start(target)  # type: ignore[arg-type]
+
+        deadline = asyncio.get_running_loop().time() + 5.0
+        while not (
+            ready_file.exists() and pid_file.exists() and pid_file.read_text().strip()
+        ):
+            assert asyncio.get_running_loop().time() < deadline
+            await asyncio.sleep(0.05)
+
+        grandchild_pid = int(pid_file.read_text().strip())
+        assert psutil.pid_exists(grandchild_pid)
+
+        t0 = time.monotonic()
+        await agent.stop()
+        elapsed = time.monotonic() - t0
+
+        assert elapsed < 1.5
+        assert agent._process is None
+        assert not any(isinstance(msg, AgentFail) for msg in target.messages)
+        assert not psutil.pid_exists(grandchild_pid)
+
+    try:
+        asyncio.run(run())
+    finally:
+        if pid_file.exists() and pid_file.read_text().strip():
+            with suppress(ValueError, ProcessLookupError, OSError):
+                os.kill(int(pid_file.read_text().strip()), signal.SIGKILL)
+
+
+def test_agent_start_immediate_stop_and_init_race(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        asyncio, "create_subprocess_shell", _REAL_CREATE_SUBPROCESS_SHELL
+    )
+    monkeypatch.setattr(Agent, "start", _REAL_AGENT_START)
+
+    async def run() -> None:
+        # 1. Immediate stop right after start() never spawns or posts messages
+        marker = tmp_path / "spawned"
+        script = tmp_path / "slow.py"
+        script.write_text(
+            f"import pathlib, time; pathlib.Path({str(marker)!r}).write_text('1'); time.sleep(10)",
+            "utf-8",
+        )
+        target = _DummyMessageTarget()
+        agent = _make_agent(tmp_path, command=shlex.join([sys.executable, str(script)]))
+        t0 = time.monotonic()
+        await agent.start(target)  # type: ignore[arg-type]
+        await agent.stop()
+        elapsed = time.monotonic() - t0
+        assert elapsed < 1.0
+        assert not marker.exists()
+        assert not target.messages
+        assert agent._process is None
+
+        # 2. Stop while create_subprocess_shell is in flight terminates the new process
+        spawned_event = asyncio.Event()
+        release_spawn = asyncio.Event()
+
+        async def gated_spawn(*args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
+            spawned_event.set()
+            await release_spawn.wait()
+            return await _REAL_CREATE_SUBPROCESS_SHELL(*args, **kwargs)
+
+        monkeypatch.setattr(asyncio, "create_subprocess_shell", gated_spawn)
+        target2 = _DummyMessageTarget()
+        agent2 = _make_agent(
+            tmp_path, command=shlex.join([sys.executable, "-c", "import time; time.sleep(10)"])
+        )
+        await agent2.start(target2)  # type: ignore[arg-type]
+        await asyncio.wait_for(spawned_event.wait(), timeout=2.0)
+        stop_task = asyncio.create_task(agent2.stop())
+        await asyncio.sleep(0)
+        release_spawn.set()
+        await asyncio.wait_for(stop_task, timeout=2.0)
+        assert agent2._process is None
+        assert agent2._task is None
+        assert not target2.messages
+
+        # 3. Stop during ACP initialization suppresses AgentFail and AgentReady
+        monkeypatch.setattr(
+            asyncio, "create_subprocess_shell", _REAL_CREATE_SUBPROCESS_SHELL
+        )
+        monkeypatch.setattr(constants, "ACP_INITIALIZE", True)
+        init_started = asyncio.Event()
+
+        async def slow_initialize(self: Agent) -> None:
+            init_started.set()
+            with self.request():
+                call = api.initialize(1, {}, {"name": "t", "title": "t", "version": "1"})
+            await call.wait()
+
+        monkeypatch.setattr(Agent, "acp_initialize", slow_initialize)
+        target3 = _DummyMessageTarget()
+        agent3 = _make_agent(
+            tmp_path, command=shlex.join([sys.executable, "-c", "import time; time.sleep(10)"])
+        )
+        await agent3.start(target3)  # type: ignore[arg-type]
+        await asyncio.wait_for(init_started.wait(), timeout=2.0)
+        await asyncio.wait_for(agent3.stop(), timeout=2.0)
+        assert not any(
+            isinstance(msg, (AgentFail, AgentReady)) for msg in target3.messages
+        )
+
+    asyncio.run(run())
+
+
+def test_shell_start_same_tick_prestart_cancellation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Shell, "start", _REAL_SHELL_START)
+
+    async def run() -> None:
+        target = _DummyMessageTarget()
+        shell = Shell(target, str(tmp_path))  # type: ignore[arg-type]
+        shell.start()
+        assert shell._task is not None
+        shell._task.cancel()
+
+        with suppress(asyncio.CancelledError):
+            await shell._task
+
+        await asyncio.wait_for(shell.wait_for_ready(), timeout=1.0)
+        assert shell.master is None
+        assert shell.is_finished is True
+        assert shell._ready_event.is_set()
+        assert any(isinstance(msg, ShellFinished) for msg in target.messages)
+        await asyncio.wait_for(shell.send("echo hi", 80, 24), timeout=1.0)
 
     asyncio.run(run())
