@@ -963,6 +963,7 @@ def test_search_failure_is_shown_and_not_cached(project: Path, monkeypatch) -> N
         path_search.input.value = "widget"
         await wait_for(pilot, lambda: len(pilot.app._notifications) > 0)
         assert "widget" not in path_search.search_cache
+        assert path_search.option_list.option_count == 0
 
     drive(make_app(project, mode=None), steps)
 
@@ -981,3 +982,29 @@ def test_sidebar_file_under_a_symlinked_project(tmp_path: Path) -> None:
         assert conversation.prompt.text == "@file.py "
 
     drive(make_app(link, mode=None), steps)
+
+
+def test_file_change_while_open_is_seen_at_the_next_open(project: Path) -> None:
+    from toad.directory_watcher import DirectoryChanged
+
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        prompt = conversation.prompt
+        path_search = prompt.path_search
+
+        def ready() -> bool:
+            return path_search.loaded and path_search.option_list._cover_widget is None
+
+        await pilot.press("@")
+        await wait_for(pilot, ready)
+        (project / "made_outside.py").write_text("")
+        conversation.on_directory_changed(DirectoryChanged())
+        await pilot.press("escape")
+        await wait_for(pilot, lambda: not prompt.show_path_search)
+        assert not path_search.loaded
+        prompt.prompt_text_area.clear()
+        await pilot.press("@")
+        await wait_for(pilot, ready)
+        assert "made_outside.py" in path_search.display_paths
+
+    drive(make_app(project, mode=None), steps)

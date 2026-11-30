@@ -256,7 +256,16 @@ def test_two_directory_suggestions_at_once_do_not_block(
         )
         assert results == [[tmp_path / "sub"]] * 2
 
-    runner = threading.Thread(target=lambda: asyncio.run(run()), daemon=True)
+    errors: list[BaseException] = []
+
+    def run_in_thread() -> None:
+        try:
+            asyncio.run(run())
+        except BaseException as error:
+            errors.append(error)
+
+    runner = threading.Thread(target=run_in_thread, daemon=True)
     runner.start()
     runner.join(5)
     assert not runner.is_alive(), "the event loop is blocked"
+    assert errors == []

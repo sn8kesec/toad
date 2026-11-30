@@ -307,7 +307,14 @@ class PathSearch(containers.VerticalGroup):
                     )
                 except Exception as error:
                     log(error)
-                    if self.is_attached:
+                    if (
+                        self._search_generation == search_generation
+                        and self._cache_version == cache_version
+                        and self.is_attached
+                    ):
+                        # The options are for another query
+                        with self._unless_closed():
+                            self.option_list.clear_options()
                         self.notify(
                             f"Unable to search files: {error}",
                             title="File search",
@@ -464,7 +471,7 @@ class PathSearch(containers.VerticalGroup):
         if self.show_tree_picker:
             raise SkipAction()
 
-        if not self.loaded:
+        if self.option_list._cover_widget is not None:
             # The options are from before the scan that is running
             return
 
@@ -598,6 +605,9 @@ class PathSearch(containers.VerticalGroup):
             self._clear_loading_for(generation)
             if self.is_attached:
                 log(error)
+                self.display_paths = []
+                with self._unless_closed():
+                    self.option_list.clear_options()
                 self.notify(
                     f"Unable to scan project directory: {error}",
                     title="File search",

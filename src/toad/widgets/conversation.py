@@ -585,9 +585,7 @@ class Conversation(containers.Vertical):
         event.stop()
         if self.turn is None or self.turn == "client":
             self.post_message(messages.ProjectDirectoryUpdated())
-            if not self.prompt.show_path_search:
-                # The next open scans again
-                self.prompt.project_directory_updated()
+            self.prompt.files_changed()
         else:
             self._directory_changed = True
 

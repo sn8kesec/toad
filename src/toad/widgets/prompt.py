@@ -485,6 +485,8 @@ class Prompt(containers.VerticalGroup):
         self.ask_queue: list[Ask] = []
         self.complete_callback = complete_callback
         self._path_refresh_token: int = 0
+        self._paths_stale = False
+        """Did files change while the path search was open?"""
 
     @property
     def text(self) -> str:
@@ -777,10 +779,21 @@ class Prompt(containers.VerticalGroup):
                 self.path_search.refresh_paths()
         else:
             self.path_search.cancel_refresh()
+            if self._paths_stale:
+                self.path_search.invalidate()
+            self._paths_stale = False
 
     def watch_show_slash_complete(self, show: bool) -> None:
         if show:
             self.slash_complete.focus()
+
+    def files_changed(self) -> None:
+        """Called when files change, so the next open of the search scans again."""
+        if self.show_path_search:
+            # A burst of changes would restart an open search over and over
+            self._paths_stale = True
+        else:
+            self.path_search.invalidate()
 
     def project_directory_updated(self) -> None:
         """Called when there may be new files."""
