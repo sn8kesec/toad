@@ -187,118 +187,159 @@ class Shell:
 
     async def run(self) -> None:
         current_directory = self.working_directory
-
-        master, slave = pty.openpty()
-        self.master = master
-
-        flags = fcntl.fcntl(master, fcntl.F_GETFL)
-        fcntl.fcntl(master, fcntl.F_SETFL, flags | os.O_NONBLOCK)
-
-        env = os.environ.copy()
-        env["FORCE_COLOR"] = "1"
-        env["TTY_COMPATIBLE"] = "1"
-        env["TERM"] = "xterm-256color"
-        env["COLORTERM"] = "truecolor"
-        env["TOAD"] = "1"
-        env["CLICOLOR"] = "1"
-
-        shell = self.shell
-
-        def setup_pty():
-            os.setsid()
-            fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+        master: int | None = None
+        slave: int | None = None
+        master_file = None
+        transport: asyncio.ReadTransport | None = None
+        _process: asyncio.subprocess.Process | None = None
+        ready = False
+        aborted = False
 
         try:
-            _process = await asyncio.create_subprocess_shell(
-                shell,
-                stdin=slave,
-                stdout=slave,
-                stderr=slave,
-                env=env,
-                cwd=current_directory,
-                preexec_fn=setup_pty,
-            )
-        except Exception as error:
-            self.conversation.notify(
-                f"Unable to start shell: {error}\n\nCheck your settings.",
-                title="Shell",
-                severity="error",
-            )
-            return
-        self._pid = _process.pid
+            try:
+                master, slave = pty.openpty()
+                self.master = master
 
-        os.close(slave)
-        BUFFER_SIZE = 64 * 1024
-        reader = asyncio.StreamReader(BUFFER_SIZE)
-        protocol = asyncio.StreamReaderProtocol(reader)
+                flags = fcntl.fcntl(master, fcntl.F_GETFL)
+                fcntl.fcntl(master, fcntl.F_SETFL, flags | os.O_NONBLOCK)
 
-        loop = asyncio.get_event_loop()
-        transport, _ = await loop.connect_read_pipe(
-            lambda: protocol, os.fdopen(master, "rb", 0)
-        )
+                env = os.environ.copy()
+                env["FORCE_COLOR"] = "1"
+                env["TTY_COMPATIBLE"] = "1"
+                env["TERM"] = "xterm-256color"
+                env["COLORTERM"] = "truecolor"
+                env["TOAD"] = "1"
+                env["CLICOLOR"] = "1"
 
-        self._ready_event.set()
+                shell = self.shell
 
-        if shell_start := self.shell_start.strip():
-            shell_start = self.shell_start.strip()
-            if not shell_start.endswith("\n"):
-                shell_start += "\n"
-            await self.write(shell_start, hide_echo=False, hide_output=self.hide_start)
+                def setup_pty():
+                    os.setsid()
+                    fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
 
-        unicode_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-
-        while True:
-            data = await shell_read(reader, BUFFER_SIZE)
-
-            for string_bytes in list(self._hide_echo):
-                remove_bytes = string_bytes
-                if remove_bytes in data:
-                    remove_start = data.index(remove_bytes)
-                    try:
-                        next_line = data.index(b"\n", remove_start + len(remove_bytes))
-                    except ValueError:
-                        data = data.replace(remove_bytes, b"\x1b[2K")
-                    else:
-                        data = data[:remove_start] + b"\x1b[2K" + data[next_line + 1 :]
-
-                    self._hide_echo.discard(string_bytes)
-
-            if line := unicode_decoder.decode(data, final=not data):
-                if self.terminal is None or self.terminal.is_finalized:
-                    previous_state = (
-                        None if self.terminal is None else self.terminal.state
-                    )
-                    self.terminal = await self.conversation.new_terminal()
-                    # if previous_state is not None:
-                    #     self.terminal.set_state(previous_state)
-                    self.terminal.set_write_to_stdin(self.write)
-
-                terminal_updated = await self.terminal.write(
-                    line, hide_output=self._hide_output
+                _process = await asyncio.create_subprocess_shell(
+                    shell,
+                    stdin=slave,
+                    stdout=slave,
+                    stderr=slave,
+                    env=env,
+                    cwd=current_directory,
+                    preexec_fn=setup_pty,
                 )
-                if terminal_updated and not self.terminal.display:
-                    if (
-                        self.terminal.alternate_screen
-                        or not self.terminal.state.scrollback_buffer.is_blank
-                    ):
-                        self.terminal.display = True
-                new_directory = self.terminal.current_directory
-                if new_directory and new_directory != current_directory:
-                    current_directory = new_directory
-                    self.conversation.post_message(
-                        CurrentWorkingDirectoryChanged(current_directory)
+                self._process = _process
+                self._pid = _process.pid
+
+                os.close(slave)
+                slave = None
+
+                BUFFER_SIZE = 64 * 1024
+                reader = asyncio.StreamReader(BUFFER_SIZE)
+                protocol = asyncio.StreamReaderProtocol(reader)
+
+                loop = asyncio.get_event_loop()
+                master_file = os.fdopen(master, "rb", 0)
+                transport, _ = await loop.connect_read_pipe(
+                    lambda: protocol, master_file
+                )
+            except Exception as error:
+                self.conversation.notify(
+                    f"Unable to start shell: {error}\n\nCheck your settings.",
+                    title="Shell",
+                    severity="error",
+                )
+                return
+
+            ready = True
+            self._ready_event.set()
+
+            if shell_start := self.shell_start.strip():
+                shell_start = self.shell_start.strip()
+                if not shell_start.endswith("\n"):
+                    shell_start += "\n"
+                await self.write(
+                    shell_start, hide_echo=False, hide_output=self.hide_start
+                )
+
+            unicode_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+
+            while True:
+                data = await shell_read(reader, BUFFER_SIZE)
+
+                for string_bytes in list(self._hide_echo):
+                    remove_bytes = string_bytes
+                    if remove_bytes in data:
+                        remove_start = data.index(remove_bytes)
+                        try:
+                            next_line = data.index(
+                                b"\n", remove_start + len(remove_bytes)
+                            )
+                        except ValueError:
+                            data = data.replace(remove_bytes, b"\x1b[2K")
+                        else:
+                            data = (
+                                data[:remove_start] + b"\x1b[2K" + data[next_line + 1 :]
+                            )
+
+                        self._hide_echo.discard(string_bytes)
+
+                if line := unicode_decoder.decode(data, final=not data):
+                    if self.terminal is None or self.terminal.is_finalized:
+                        previous_state = (
+                            None if self.terminal is None else self.terminal.state
+                        )
+                        self.terminal = await self.conversation.new_terminal()
+                        # if previous_state is not None:
+                        #     self.terminal.set_state(previous_state)
+                        self.terminal.set_write_to_stdin(self.write)
+
+                    terminal_updated = await self.terminal.write(
+                        line, hide_output=self._hide_output
                     )
+                    if terminal_updated and not self.terminal.display:
+                        if (
+                            self.terminal.alternate_screen
+                            or not self.terminal.state.scrollback_buffer.is_blank
+                        ):
+                            self.terminal.display = True
+                    new_directory = self.terminal.current_directory
+                    if new_directory and new_directory != current_directory:
+                        current_directory = new_directory
+                        self.conversation.post_message(
+                            CurrentWorkingDirectoryChanged(current_directory)
+                        )
+                if (
+                    self.terminal is not None
+                    and self.terminal.is_finalized
+                    and self.terminal.state.scrollback_buffer.is_blank
+                ):
+                    self.terminal.finalize()
+                    self.terminal = None
+
+                if not data:
+                    break
+        except asyncio.CancelledError:
+            aborted = True
+            raise
+        finally:
+            self.master = None
+            self._finished = True
+            self._ready_event.set()
             if (
-                self.terminal is not None
-                and self.terminal.is_finalized
-                and self.terminal.state.scrollback_buffer.is_blank
+                (not ready or aborted)
+                and _process is not None
+                and _process.returncode is None
             ):
-                self.terminal.finalize()
-                self.terminal = None
-
-            if not data:
-                break
-
-        self.master = None
-        self._finished = True
-        self.conversation.post_message(ShellFinished())
+                with suppress(ProcessLookupError, OSError):
+                    _process.terminate()
+            if slave is not None:
+                with suppress(OSError):
+                    os.close(slave)
+            if transport is not None:
+                transport.close()
+            elif master_file is not None:
+                with suppress(OSError):
+                    master_file.close()
+            elif master is not None:
+                with suppress(OSError):
+                    os.close(master)
+            self.conversation.post_message(ShellFinished())

@@ -59,6 +59,11 @@ FIXED = {
     "no_options",
     "double_enter",
     "typing_answers_permission",
+    "agent_exit",
+    "long_line",
+    "duplicate_response",
+    "shell_start",
+    "agent_orphan",
 }
 
 TIMEOUT = 60

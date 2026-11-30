@@ -1,0 +1,366 @@
+from __future__ import annotations
+
+import asyncio
+from contextlib import suppress
+from dataclasses import dataclass, field
+import os
+from pathlib import Path
+import shlex
+import signal
+import sys
+from typing import Any
+
+import psutil
+import pytest
+
+from toad import constants, jsonrpc
+from toad.acp import api
+from toad.acp.agent import Agent, MAX_LINE_BYTES
+from toad.acp.api import API
+from toad.agent import AgentFail
+from toad.shell import Shell, ShellFinished
+
+_REAL_CREATE_SUBPROCESS_SHELL = asyncio.create_subprocess_shell
+_REAL_AGENT_START = Agent.start
+
+
+@dataclass
+class _DummyMessageTarget:
+    messages: list[Any] = field(default_factory=list)
+    notifications: list[tuple[str, str | None, str | None]] = field(
+        default_factory=list
+    )
+
+    def post_message(self, message: Any) -> bool:
+        self.messages.append(message)
+        return True
+
+    def call_later(self, callback: Any, *args: Any, **kwargs: Any) -> None:
+        pass
+
+    def notify(
+        self, message: str, *, title: str | None = None, severity: str | None = None
+    ) -> None:
+        self.notifications.append((message, title, severity))
+
+
+def _make_agent(tmp_path: Path, command: str = "true") -> Agent:
+    return Agent(tmp_path, {"name": "Fake", "run_command": {"*": command}}, None)
+
+
+def test_agent_init_is_loop_free_and_stop_without_start(tmp_path: Path) -> None:
+    agent = _make_agent(tmp_path)
+    assert agent._pending_calls == {}
+    assert agent._stopping is False
+    asyncio.run(agent.stop())
+    assert agent._stopping is True
+
+
+def test_send_fails_immediately_when_not_running_or_write_fails(tmp_path: Path) -> None:
+    async def run() -> None:
+        agent = _make_agent(tmp_path)
+        with agent.request():
+            call = api.session_new(str(tmp_path), [])
+            notif = api.session_cancel("s1", {})
+
+        assert call.id is not None
+        assert notif.id is None
+        assert await notif.wait() is None
+
+        with pytest.raises(jsonrpc.APIError) as exc_info:
+            await call.wait()
+        details = exc_info.value.data["details"]
+        assert "[" not in details and "]" not in details
+        assert call.id not in agent._pending_calls
+        assert call.id not in API._calls
+
+        class _BrokenStdin:
+            def is_closing(self) -> bool:
+                return False
+
+            def write(self, _data: bytes) -> None:
+                raise BrokenPipeError("broken pipe")
+
+        class _FakeProcess:
+            returncode = None
+            stdin = _BrokenStdin()
+
+        agent._process = _FakeProcess()  # type: ignore[assignment]
+        with agent.request():
+            call2 = api.session_new(str(tmp_path), [])
+
+        with pytest.raises(jsonrpc.APIError) as exc_info2:
+            await call2.wait()
+        details2 = exc_info2.value.data["details"]
+        assert "[" not in details2 and "]" not in details2
+        assert call2.id not in agent._pending_calls
+        assert call2.id not in API._calls
+
+    asyncio.run(run())
+
+
+def test_per_agent_api_isolation_across_concurrent_agents(tmp_path: Path) -> None:
+    async def run() -> None:
+        class _FakeStdin:
+            def is_closing(self) -> bool:
+                return False
+
+            def write(self, _data: bytes) -> None:
+                pass
+
+        class _FakeProcess:
+            returncode = None
+            stdin = _FakeStdin()
+
+        agent_a = _make_agent(tmp_path)
+        agent_b = _make_agent(tmp_path)
+        agent_a._process = _FakeProcess()  # type: ignore[assignment]
+        agent_b._process = _FakeProcess()  # type: ignore[assignment]
+
+        with agent_a.request():
+            call_a = api.session_new(str(tmp_path), [])
+        with agent_b.request():
+            call_b = api.session_new(str(tmp_path), [])
+
+        assert call_a.id is not None and call_b.id is not None
+        assert not agent_a._owns_response({"id": call_b.id, "result": {}})
+        assert agent_b._owns_response({"id": call_b.id, "result": {}})
+
+        agent_a._process = None
+        await agent_a.stop()
+
+        with pytest.raises(jsonrpc.APIError):
+            await call_a.wait()
+        assert call_b.id in agent_b._pending_calls
+        assert call_b.id in API._calls
+
+        API.process_response({"id": call_b.id, "result": {"sessionId": "s-b"}})
+        assert await call_b.wait() == {"sessionId": "s-b"}
+
+    asyncio.run(run())
+
+
+def test_read_line_drains_oversized_lines_across_chunks(tmp_path: Path) -> None:
+    async def run() -> None:
+        agent = _make_agent(tmp_path)
+        reader = asyncio.StreamReader(limit=MAX_LINE_BYTES)
+
+        async def feed() -> None:
+            # First oversized line (>10 MiB) delivered in 64 KiB chunks
+            oversized = b'{"fill":"' + (b"x" * (MAX_LINE_BYTES + 200_000)) + b'"}\n'
+            chunk_size = 64 * 1024
+            for idx in range(0, len(oversized), chunk_size):
+                reader.feed_data(oversized[idx : idx + chunk_size])
+                await asyncio.sleep(0)
+            reader.feed_data(b'{"id":1,"result":{"stopReason":"end_turn"}}\n')
+
+            # Multi-segment oversized line (>2x MAX_LINE_BYTES) followed by another valid line
+            huge = b"y" * (2 * MAX_LINE_BYTES + 50_000) + b"\n"
+            for idx in range(0, len(huge), chunk_size):
+                reader.feed_data(huge[idx : idx + chunk_size])
+                await asyncio.sleep(0)
+            reader.feed_data(b'{"id":2,"result":{"ok":true}}\n')
+            reader.feed_eof()
+
+        feeder = asyncio.create_task(feed())
+        first = await agent._read_line(reader)
+        second = await agent._read_line(reader)
+        eof_line = await agent._read_line(reader)
+        await feeder
+
+        assert first == b'{"id":1,"result":{"stopReason":"end_turn"}}\n'
+        assert second == b'{"id":2,"result":{"ok":true}}\n'
+        assert eof_line == b""
+
+    asyncio.run(run())
+
+
+def test_read_line_handles_oversized_line_without_trailing_newline_at_eof(
+    tmp_path: Path,
+) -> None:
+    async def run() -> None:
+        agent = _make_agent(tmp_path)
+        reader = asyncio.StreamReader(limit=MAX_LINE_BYTES)
+        reader.feed_data(b"z" * (MAX_LINE_BYTES + 1024))
+        reader.feed_eof()
+        assert await agent._read_line(reader) == b""
+
+    asyncio.run(run())
+
+
+def test_process_method_response_handles_duplicate_cancelled_bool_and_errors() -> None:
+    async def run() -> None:
+        api = jsonrpc.API()
+
+        @api.method()
+        def ping() -> dict[str, Any]:
+            raise NotImplementedError
+
+        with api.request():
+            c1 = ping()
+            c2 = ping()
+            c3 = ping()
+            c4 = ping()
+
+        assert c1.id == 1
+
+        # Bool IDs must never match integer request IDs
+        api.process_response({"id": True, "result": {"wrong": True}})
+        assert not c1.future.done()
+        assert 1 in api._calls
+
+        # Partial message without result/error must not pop the call
+        api.process_response({"id": 1})
+        assert 1 in api._calls
+
+        # Duplicate result is idempotent
+        api.process_response({"id": c1.id, "result": {"ok": 1}})
+        api.process_response({"id": c1.id, "result": {"ok": 2}})
+        assert await c1.wait() == {"ok": 1}
+        assert c1.id not in api._calls
+
+        # Cancelled future ignores late response without InvalidStateError
+        c2.future.cancel()
+        api.process_response({"id": c2.id, "result": {"late": True}})
+        assert c2.future.cancelled()
+        assert c2.id not in api._calls
+
+        # Dict error prefers standard "code", rejects bool code, and deduplicates
+        api.process_response(
+            {"id": c3.id, "error": {"code": -32001, "message": "bad", "data": {"x": 1}}}
+        )
+        api.process_response({"id": c3.id, "result": {"late": True}})
+        with pytest.raises(jsonrpc.APIError) as exc3:
+            await c3.wait()
+        assert exc3.value.code == -32001
+        assert exc3.value.message == "bad"
+
+        # Non-dict error still fails cleanly instead of hanging
+        api.process_response({"id": c4.id, "error": "boom"})
+        with pytest.raises(jsonrpc.APIError) as exc4:
+            await c4.wait()
+        assert exc4.value.code == -1
+        assert exc4.value.message == "boom"
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process groups")
+def test_agent_stop_kills_sigterm_ignoring_process_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        asyncio, "create_subprocess_shell", _REAL_CREATE_SUBPROCESS_SHELL
+    )
+    monkeypatch.setattr(Agent, "start", _REAL_AGENT_START)
+    monkeypatch.setattr(constants, "ACP_INITIALIZE", False)
+
+    pid_file = tmp_path / "descendant.pid"
+    script = (
+        "import os, signal, subprocess, sys, time; "
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        "p = subprocess.Popen(['sleep', '60']); "
+        f"open({str(pid_file)!r}, 'w').write(str(p.pid)); "
+        "time.sleep(60)"
+    )
+    command = f"exec {shlex.quote(sys.executable)} -c {shlex.quote(script)}"
+
+    async def run() -> None:
+        target = _DummyMessageTarget()
+        agent = _make_agent(tmp_path, command=command)
+        await agent.start(target)  # type: ignore[arg-type]
+
+        deadline = asyncio.get_running_loop().time() + 5.0
+        while not pid_file.exists() or not pid_file.read_text().strip():
+            assert asyncio.get_running_loop().time() < deadline
+            await asyncio.sleep(0.05)
+
+        child = psutil.Process(int(pid_file.read_text().strip()))
+        with agent.request():
+            pending = api.session_new(str(tmp_path), [])
+
+        await agent.stop()
+
+        assert agent._process is None
+        with pytest.raises(jsonrpc.APIError):
+            await pending.wait()
+        assert not any(isinstance(msg, AgentFail) for msg in target.messages)
+
+        end_wait = asyncio.get_running_loop().time() + 3.0
+        while child.is_running():
+            with suppress(psutil.NoSuchProcess):
+                if child.status() == psutil.STATUS_ZOMBIE:
+                    break
+            assert asyncio.get_running_loop().time() < end_wait
+            await asyncio.sleep(0.05)
+
+    try:
+        asyncio.run(run())
+    finally:
+        if pid_file.exists():
+            with suppress(ValueError, ProcessLookupError, OSError):
+                os.kill(int(pid_file.read_text().strip()), signal.SIGKILL)
+
+
+def test_shell_run_startup_failure_unblocks_and_closes_fds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        asyncio, "create_subprocess_shell", _REAL_CREATE_SUBPROCESS_SHELL
+    )
+
+    async def run() -> None:
+        missing_dir = tmp_path / "does_not_exist"
+        target = _DummyMessageTarget()
+
+        def open_fd_count() -> int:
+            # Probe current lowest free FD without leaking one
+            fd = os.dup(0)
+            os.close(fd)
+            return fd
+
+        baseline_fd = open_fd_count()
+        for _ in range(3):
+            shell = Shell(target, str(missing_dir))  # type: ignore[arg-type]
+            await shell.run()
+            assert shell._ready_event.is_set()
+            assert shell.master is None
+            assert shell.is_finished is True
+            assert any(isinstance(msg, ShellFinished) for msg in target.messages)
+            assert any("Unable to start shell" in msg[0] for msg in target.notifications)
+            await asyncio.wait_for(shell.send("echo hi", 80, 24), timeout=1.0)
+            target.messages.clear()
+            target.notifications.clear()
+
+        assert open_fd_count() <= baseline_fd
+
+    asyncio.run(run())
+
+
+def test_shell_run_cancellation_sets_ready_and_terminates_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        asyncio, "create_subprocess_shell", _REAL_CREATE_SUBPROCESS_SHELL
+    )
+
+    async def run() -> None:
+        target = _DummyMessageTarget()
+        shell = Shell(target, str(tmp_path), shell=f"{shlex.quote(sys.executable)} -c 'import time; time.sleep(60)'")  # type: ignore[arg-type]
+        task = asyncio.create_task(shell.run())
+        await asyncio.wait_for(shell.wait_for_ready(), timeout=3.0)
+        assert shell._process is not None
+        process = shell._process
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert shell.master is None
+        assert shell.is_finished is True
+        assert shell._ready_event.is_set()
+        assert any(isinstance(msg, ShellFinished) for msg in target.messages)
+        await asyncio.wait_for(process.wait(), timeout=2.0)
+        assert process.returncode is not None
+
+    asyncio.run(run())
