@@ -34,6 +34,8 @@ from toad.answer import Answer
 PROTOCOL_VERSION = 1
 MAX_LINE_BYTES = 10 * 1024 * 1024
 STOP_TIMEOUT_SECONDS = 2.0
+CLOSED_OUTPUT_TIMEOUT_SECONDS = 5.0
+DRAIN_TIMEOUT_SECONDS = 5.0
 
 
 def _is_pgid_gone(pgid: int | None) -> bool:
@@ -64,6 +66,11 @@ def _signal_pgid_or_process(
                 process.kill()
             else:
                 process.terminate()
+
+
+def _is_exit_error(error: jsonrpc.APIError) -> bool:
+    """Was a call lost because the agent exited, which is reported once?"""
+    return isinstance(error.data, dict) and bool(error.data.get("agent_exited"))
 
 
 async def _wait_process_exit(process: asyncio.subprocess.Process) -> int:
@@ -144,7 +151,7 @@ def _extract_oversized_jsonrpc_metadata(
                 break
             try:
                 key, next_idx = decoder.raw_decode(head_str, idx)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 break
             if not isinstance(key, str):
                 break
@@ -159,7 +166,7 @@ def _extract_oversized_jsonrpc_metadata(
                 idx += 1
             try:
                 value, next_idx = decoder.raw_decode(head_str, idx)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 break
             fields[key] = value
             idx = next_idx
@@ -173,7 +180,7 @@ def _extract_oversized_jsonrpc_metadata(
             candidate_str = "{" + tail_str[match.start() + 1 :]
             try:
                 parsed = json.loads(candidate_str)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 continue
             if isinstance(parsed, dict):
                 tail_fields = parsed
@@ -295,7 +302,8 @@ class Agent(AgentBase):
         self._pgid: int | None = None
         self._pending_calls: dict[int, jsonrpc.MethodCall[Any]] = {}
         self._stopping: bool = False
-        self._exit_fail_posted: bool = False
+        self._output_closed: bool = False
+        self._exit_reported: bool = False
         self.done_event = asyncio.Event()
 
         self.agent_capabilities: protocol.AgentCapabilities = {
@@ -408,8 +416,22 @@ class Agent(AgentBase):
         return tracked
 
     def _fail_call(
-        self, call: jsonrpc.MethodCall[Any], reason: str, details: str
+        self,
+        call: jsonrpc.MethodCall[Any],
+        reason: str,
+        details: str,
+        *,
+        agent_exited: bool = False,
     ) -> None:
+        """Fail a call.
+
+        Args:
+            call: The call.
+            reason: Short reason.
+            details: More about the reason.
+            agent_exited: Was the call lost because the agent exited? The exit is
+                reported once, so the caller doesn't report it again.
+        """
         if call.id is not None:
             self._pending_calls.pop(call.id, None)
             API._calls.pop(call.id, None)
@@ -418,13 +440,17 @@ class Agent(AgentBase):
                 jsonrpc.APIError(
                     -1,
                     reason,
-                    {"reason": reason, "details": details},
+                    {
+                        "reason": reason,
+                        "details": details,
+                        "agent_exited": agent_exited,
+                    },
                 )
             )
 
     def _fail_pending_calls(self, reason: str, details: str) -> None:
         for call in list(self._pending_calls.values()):
-            self._fail_call(call, reason, details)
+            self._fail_call(call, reason, details, agent_exited=True)
 
     def _owns_response(self, response: jsonrpc.JSONObject) -> bool:
         response_id = response.get("id")
@@ -446,11 +472,23 @@ class Agent(AgentBase):
         tracked_calls = self._register_request_calls(request)
 
         def fail_request(reason: str, details: str) -> None:
+            # An exit that is still to be reported covers this call too
+            exit_pending = self._process is not None and not self._exit_reported
             for call in tracked_calls:
-                self._fail_call(call, reason, details)
+                self._fail_call(
+                    call,
+                    reason,
+                    details,
+                    agent_exited=exit_pending
+                    and (
+                        self._output_closed
+                        or getattr(self._process, "returncode", None) is not None
+                    ),
+                )
 
         if (
             self._stopping
+            or self._output_closed
             or (process := self._process) is None
             or process.returncode is not None
         ):
@@ -820,6 +858,15 @@ class Agent(AgentBase):
             head, tail
         )
         if rpc_id is None:
+            if not has_method:
+                # A response that can't be matched to its call. A notification
+                # has a method, and nobody waits for it.
+                for call in list(self._pending_calls.values()):
+                    self._fail_call(
+                        call,
+                        "Agent response exceeded maximum line size",
+                        f"Response exceeded {MAX_LINE_BYTES} bytes",
+                    )
             return
         if (
             isinstance(rpc_id, int)
@@ -931,7 +978,8 @@ class Agent(AgentBase):
         """Task to communicate with the agent subprocess."""
         if self._stopping:
             return
-        self._exit_fail_posted = False
+        self._exit_reported = False
+        self._output_closed = False
 
         PIPE = asyncio.subprocess.PIPE
         env = os.environ.copy()
@@ -1045,6 +1093,14 @@ class Agent(AgentBase):
             tasks.add(asyncio.create_task(call_jsonrpc(agent_data)))
             await asyncio.sleep(0)
 
+        def take_line(task: asyncio.Task[bytes]) -> bytes:
+            """Get a line, or an empty line if the output can't be read."""
+            try:
+                return task.result()
+            except Exception as error:
+                self.log(f"[error] Failed to read from agent: {error}")
+                return b""
+
         wait_task = asyncio.create_task(_wait_process_exit(process))
         read_task: asyncio.Task[bytes] | None = None
         try:
@@ -1055,34 +1111,44 @@ class Agent(AgentBase):
                     {read_task, wait_task}, return_when=asyncio.FIRST_COMPLETED
                 )
                 if read_task in done:
-                    line = read_task.result()
+                    line = take_line(read_task)
                     read_task = None
                     if line:
                         await handle_line(line)
-                    else:
-                        if not wait_task.done():
-                            with suppress(TimeoutError):
-                                await asyncio.wait_for(
-                                    asyncio.shield(wait_task), timeout=0.5
-                                )
-                        break
-                if wait_task.done():
-                    drain_deadline = asyncio.get_running_loop().time() + 0.05
-                    while True:
-                        remaining = (
-                            drain_deadline - asyncio.get_running_loop().time()
+                        continue
+                    if not wait_task.done():
+                        await asyncio.wait({wait_task}, timeout=0.5)
+                    if not wait_task.done():
+                        # Nothing more can be answered, but the exit code is
+                        # still to come
+                        self._output_closed = True
+                        self._fail_pending_calls(
+                            "Agent process exited", "Agent closed output stream"
                         )
-                        if remaining <= 0:
-                            break
+                        await asyncio.wait(
+                            {wait_task}, timeout=CLOSED_OUTPUT_TIMEOUT_SECONDS
+                        )
+                    if not wait_task.done():
+                        await self._terminate_process(process, self._pgid)
+                    break
+                if wait_task.done():
+                    # Read what the agent left, until the end of its output. A
+                    # child may hold the output open, so stop when it is idle.
+                    # One idle period may be a stall in this event loop.
+                    loop = asyncio.get_running_loop()
+                    deadline = loop.time() + DRAIN_TIMEOUT_SECONDS
+                    idle = 0
+                    while idle < 3 and loop.time() < deadline:
                         if read_task is None:
                             read_task = asyncio.create_task(
                                 self._read_line(process.stdout)
                             )
-                        try:
-                            line = await asyncio.wait_for(read_task, timeout=remaining)
-                        except TimeoutError:
-                            read_task = None
-                            break
+                        done, _ = await asyncio.wait({read_task}, timeout=0.1)
+                        if not done:
+                            idle += 1
+                            continue
+                        idle = 0
+                        line = take_line(read_task)
                         read_task = None
                         if not line:
                             break
@@ -1095,10 +1161,8 @@ class Agent(AgentBase):
         finally:
             try:
                 if read_task is not None:
-                    if not read_task.done():
-                        read_task.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await read_task
+                    read_task.cancel()
+                    await asyncio.gather(read_task, return_exceptions=True)
 
                 # Cancel all remaining tasks and wait for them to finish
                 for task in list(tasks):
@@ -1117,13 +1181,11 @@ class Agent(AgentBase):
                     if process.returncode is None or not _is_pgid_gone(self._pgid):
                         await self._terminate_process(process, self._pgid)
 
-                if not wait_task.done():
-                    wait_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await wait_task
+                wait_task.cancel()
+                await asyncio.gather(wait_task, return_exceptions=True)
 
-                returncode = process.returncode
-                if returncode and not self._stopping:
+                if not self._stopping:
+                    returncode = process.returncode
                     assert process.stderr is not None
                     stderr_chunks: list[bytes] = []
                     with suppress(TimeoutError):
@@ -1134,17 +1196,19 @@ class Agent(AgentBase):
                                     break
                                 stderr_chunks.append(chunk)
                     fail_details = b"".join(stderr_chunks).decode("utf-8", "replace")
-                    self._exit_fail_posted = True
-                    self.post_message(
-                        AgentFail(
-                            f"Agent returned a failure code: [b]{returncode}",
-                            details=fail_details,
+                    if not self._stopping:
+                        self._exit_reported = True
+                        self.post_message(
+                            AgentFail(
+                                (
+                                    f"Agent returned a failure code: {returncode}"
+                                    if returncode
+                                    else "Agent exited"
+                                ),
+                                details=fail_details,
+                            )
                         )
-                    )
             finally:
-                self._process = None
-                if _is_pgid_gone(self._pgid):
-                    self._pgid = None
                 returncode = process.returncode
                 if self._stopping:
                     self._fail_pending_calls("Agent stopped", "Agent was stopped")
@@ -1163,49 +1227,65 @@ class Agent(AgentBase):
                         "Agent process exited",
                         "Agent process exited",
                     )
+                try:
+                    # Processes the agent left behind. Their group belongs to the
+                    # agent now, but its id may be reused once they have gone.
+                    await self._terminate_process(process, self._pgid)
+                finally:
+                    self._process = None
+                    self._pgid = None
 
     async def stop(self) -> None:
         """Gracefully stop the process."""
         self._stopping = True
 
-        if (task := self._task) is not None and not task.done():
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                if (
-                    current := asyncio.current_task()
-                ) is not None and current.cancelling() > 0:
-                    raise
+        stopped = False
+        try:
+            if (task := self._task) is not None and not task.done():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    if (
+                        current := asyncio.current_task()
+                    ) is not None and current.cancelling() > 0:
+                        raise
 
-        if self.session_pk is not None:
-            db = DB()
-            await db.session_update_last_used(self.session_pk)
+            if self.session_pk is not None:
+                try:
+                    await DB().session_update_last_used(self.session_pk)
+                except Exception as error:
+                    self.log(f"[error] Failed to update session: {error}")
 
-        process = self._process
-        pgid = self._pgid
-        if (process is not None and process.returncode is None) or (
-            pgid is not None and not _is_pgid_gone(pgid)
-        ):
-            await self._terminate_process(process, pgid)
-        elif pgid is not None:
-            self._pgid = None
+            process = self._process
+            pgid = self._pgid
+            if (process is not None and process.returncode is None) or (
+                pgid is not None and not _is_pgid_gone(pgid)
+            ):
+                await self._terminate_process(process, pgid)
+            elif pgid is not None:
+                self._pgid = None
 
-        if (agent_task := self._agent_task) is not None and not agent_task.done():
-            done, _ = await asyncio.wait(
-                {agent_task}, timeout=STOP_TIMEOUT_SECONDS + 1.0
-            )
-            if not done:
-                agent_task.cancel()
-            try:
-                await agent_task
-            except asyncio.CancelledError:
-                if (
-                    current := asyncio.current_task()
-                ) is not None and current.cancelling() > 0:
-                    raise
+            if (agent_task := self._agent_task) is not None and not agent_task.done():
+                done, _ = await asyncio.wait(
+                    {agent_task}, timeout=STOP_TIMEOUT_SECONDS + 1.0
+                )
+                if not done:
+                    agent_task.cancel()
+                try:
+                    await agent_task
+                except asyncio.CancelledError:
+                    if (
+                        current := asyncio.current_task()
+                    ) is not None and current.cancelling() > 0:
+                        raise
 
-        self._fail_pending_calls("Agent stopped", "Agent was stopped")
+            self._fail_pending_calls("Agent stopped", "Agent was stopped")
+            stopped = True
+        finally:
+            if not stopped:
+                # Cancelled, with no time to ask first
+                _signal_pgid_or_process(self._pgid, self._process, signal.SIGKILL)
 
     async def run(self) -> None:
         """The main logic of the Agent."""
@@ -1234,7 +1314,7 @@ class Agent(AgentBase):
                         db = DB()
                         await db.session_update_last_used(self.session_pk)
             except jsonrpc.APIError as error:
-                if not self._stopping and not self._exit_fail_posted:
+                if not self._stopping and not _is_exit_error(error):
                     if isinstance(error.data, dict):
                         reason = str(
                             error.data.get("reason") or "Failed to initialize agent"
@@ -1372,7 +1452,7 @@ class Agent(AgentBase):
         try:
             result = await session_prompt.wait()
         except jsonrpc.APIError as error:
-            if not self._stopping and not self._exit_fail_posted:
+            if not self._stopping and not _is_exit_error(error):
                 details = ""
                 match error.data:
                     case {"details": details}:

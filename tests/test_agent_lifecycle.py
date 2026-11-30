@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 from dataclasses import dataclass, field
+import json
 import os
 from pathlib import Path
 import shlex
@@ -623,7 +624,7 @@ def test_agent_init_failure_posts_fail_and_never_ready(
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process groups")
-def test_leader_exit_fails_pending_prompt_when_child_holds_stdout_and_stop_kills_child(
+def test_leader_exit_fails_pending_prompt_when_child_holds_stdout_and_kills_child(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
@@ -666,12 +667,12 @@ def test_leader_exit_fails_pending_prompt_when_child_holds_stdout_and_stop_kills
         assert stop_reason is None
         assert elapsed < 2.0
         assert agent._agent_task is not None
-        await asyncio.wait_for(agent._agent_task, timeout=2.0)
+        await asyncio.wait_for(agent._agent_task, timeout=4.0)
 
-        # Surviving child is still alive until Agent.stop() cleans up the process group
-        assert agent._pgid is not None
-        await agent.stop()
+        # The group is cleaned up while its id is known to be the agent's
         assert agent._pgid is None
+        fails = [msg for msg in target.messages if isinstance(msg, AgentFail)]
+        assert [fail.message for fail in fails] == ["Agent exited"]
 
         end_wait = asyncio.get_running_loop().time() + 2.0
         while child.is_running():
@@ -692,6 +693,7 @@ def test_leader_exit_fails_pending_prompt_when_child_holds_stdout_and_stop_kills
 def test_stdout_eof_while_agent_alive_fails_pending_calls_promptly(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr("toad.acp.agent.CLOSED_OUTPUT_TIMEOUT_SECONDS", 0.5)
     monkeypatch.setattr(
         asyncio, "create_subprocess_shell", _REAL_CREATE_SUBPROCESS_SHELL
     )
@@ -724,8 +726,15 @@ def test_stdout_eof_while_agent_alive_fails_pending_calls_promptly(
         elapsed = time.monotonic() - t0
         assert stop_reason is None
         assert elapsed < 2.0
+        # A new call fails at once
+        with agent.request():
+            call = api.session_new(str(tmp_path), [])
+        with pytest.raises(jsonrpc.APIError):
+            await asyncio.wait_for(call.wait(), timeout=1.0)
         assert agent._agent_task is not None
-        await asyncio.wait_for(agent._agent_task, timeout=2.0)
+        await asyncio.wait_for(agent._agent_task, timeout=4.0)
+        fails = [msg for msg in target.messages if isinstance(msg, AgentFail)]
+        assert len(fails) == 1
         await agent.stop()
 
     asyncio.run(run())
@@ -771,6 +780,11 @@ def test_nonzero_exit_mid_prompt_posts_single_agent_fail(
         assert len(fails) == 1
         assert "2" in fails[0].message
         assert "prompt crashed" in fails[0].details
+
+        # A prompt sent to the dead agent fails where the user can see it
+        assert await agent.acp_session_prompt([{"type": "text", "text": "hi"}]) is None
+        fails = [msg for msg in target.messages if isinstance(msg, AgentFail)]
+        assert len(fails) == 2
 
     asyncio.run(run())
 
@@ -850,24 +864,202 @@ def test_oversized_rpc_response_and_agent_request_are_settled(
         await feeder
 
         with pytest.raises(jsonrpc.APIError) as exc_head:
-            await call_head.wait()
+            await asyncio.wait_for(call_head.wait(), timeout=5.0)
         assert "maximum line size" in exc_head.value.message
 
         with pytest.raises(jsonrpc.APIError) as exc_tail:
-            await call_tail.wait()
+            await asyncio.wait_for(call_tail.wait(), timeout=5.0)
         assert "maximum line size" in exc_tail.value.message
 
-        import json as _json
-
         assert len(fake_process.stdin.writes) == 1
-        err_reply = _json.loads(fake_process.stdin.writes[0].decode("utf-8"))
+        err_reply = json.loads(fake_process.stdin.writes[0].decode("utf-8"))
         assert err_reply["id"] == "agent-req-1"
         assert err_reply["error"]["code"] == int(jsonrpc.ErrorCode.INVALID_REQUEST)
 
         # Agent remains alive and subsequent normal response succeeds
-        parsed_ok = _json.loads(next_line.decode("utf-8"))
+        parsed_ok = json.loads(next_line.decode("utf-8"))
         API.process_response(parsed_ok)
         assert await call_ok.wait() == {"sessionId": "ok-after-oversized"}
         assert eof_line == b""
+
+    asyncio.run(run())
+
+
+def _use_real_processes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        asyncio, "create_subprocess_shell", _REAL_CREATE_SUBPROCESS_SHELL
+    )
+    monkeypatch.setattr(Agent, "start", _REAL_AGENT_START)
+    monkeypatch.setattr(constants, "ACP_INITIALIZE", False)
+
+
+async def _start_script(
+    tmp_path: Path, source: str
+) -> tuple[Agent, _DummyMessageTarget]:
+    script = tmp_path / "agent_script.py"
+    script.write_text(source, "utf-8")
+    target = _DummyMessageTarget()
+    agent = _make_agent(tmp_path, command=shlex.join([sys.executable, str(script)]))
+    await agent.start(target)  # type: ignore[arg-type]
+    deadline = asyncio.get_running_loop().time() + 5.0
+    while agent._process is None:
+        assert asyncio.get_running_loop().time() < deadline
+        await asyncio.sleep(0.02)
+    return agent, target
+
+
+def test_response_behind_a_backlog_survives_the_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Handling what the agent left takes longer than any idle period."""
+    _use_real_processes(monkeypatch)
+
+    async def run() -> None:
+        agent, target = await _start_script(
+            tmp_path,
+            "import json, os, sys\n"
+            "request = json.loads(sys.stdin.readline())\n"
+            "for _ in range(400):\n"
+            "    print(json.dumps({'jsonrpc': '2.0', 'method': 'none'}))\n"
+            "print(json.dumps({'jsonrpc': '2.0', 'id': request['id'],"
+            " 'result': {'stopReason': 'end_turn'}}))\n"
+            "sys.stdout.flush()\n"
+            "os._exit(0)\n",
+        )
+        log = agent.log
+
+        def slow_log(line: str) -> None:
+            time.sleep(0.002)
+            log(line)
+
+        agent.log = slow_log  # type: ignore[method-assign]
+        stop_reason = await asyncio.wait_for(
+            agent.acp_session_prompt([{"type": "text", "text": "hi"}]), timeout=10.0
+        )
+        assert stop_reason == "end_turn"
+        await agent.stop()
+
+    asyncio.run(run())
+
+
+def test_closed_output_then_slow_failure_reports_the_exit_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_real_processes(monkeypatch)
+
+    async def run() -> None:
+        agent, target = await _start_script(
+            tmp_path,
+            "import os, sys, time\n"
+            "sys.stderr.write('slow failure')\n"
+            "sys.stderr.flush()\n"
+            "os.close(1)\n"
+            "time.sleep(1)\n"
+            "os._exit(3)\n",
+        )
+        assert agent._agent_task is not None
+        await asyncio.wait_for(agent._agent_task, timeout=5.0)
+        (fail,) = [msg for msg in target.messages if isinstance(msg, AgentFail)]
+        assert "3" in fail.message and "slow failure" in fail.details
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        # The id is in neither sample
+        b'{"jsonrpc":"2.0","result":"%(pad)s",' + b'"id":%(id)d,"_meta":"%(pad)s"}\n',
+        # A batch
+        b'[{"jsonrpc":"2.0","id":%(id)d,"result":"%(pad)s"}]\n',
+        # Values the decoder refuses
+        b'{"jsonrpc":"2.0","result":' + b"1" * 10_000 + b',"x":"%(pad)s"}\n',
+        b'{"jsonrpc":"2.0","result":' + b"[" * 60_000 + b'"%(pad)s"}\n',
+    ],
+    ids=["middle", "batch", "digits", "nested"],
+)
+def test_oversized_response_that_cannot_be_matched_fails_the_calls(
+    tmp_path: Path, line: bytes
+) -> None:
+    async def run() -> None:
+        class _FakeStdin:
+            def is_closing(self) -> bool:
+                return False
+
+            def write(self, data: bytes) -> None:
+                pass
+
+        class _FakeProcess:
+            returncode = None
+            stdin = _FakeStdin()
+
+        agent = _make_agent(tmp_path)
+        agent._process = _FakeProcess()  # type: ignore[assignment]
+        with agent.request():
+            call = api.session_new(str(tmp_path), [])
+        reader = asyncio.StreamReader(limit=100_000)
+        reader.feed_data(line % {b"id": call.id, b"pad": b"x" * 200_000})
+        reader.feed_data(b"next\n")
+        reader.feed_eof()
+        assert await asyncio.wait_for(agent._read_line(reader), 5.0) == b"next\n"
+        with pytest.raises(jsonrpc.APIError):
+            await asyncio.wait_for(call.wait(), timeout=1.0)
+
+    asyncio.run(run())
+
+
+def test_oversized_notification_leaves_calls_waiting(tmp_path: Path) -> None:
+    agent = _make_agent(tmp_path)
+    failed: list[object] = []
+    agent._fail_call = lambda *args, **kwargs: failed.append(args)  # type: ignore
+    agent._pending_calls = {1: object()}  # type: ignore[dict-item]
+    head = b'{"jsonrpc":"2.0","method":"session/update","params":{"text":"xxx'
+    agent._handle_oversized_line(head, b'xxx"}}')
+    assert failed == []
+
+
+def test_stop_ends_the_agent_if_the_session_cannot_be_updated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_real_processes(monkeypatch)
+
+    async def fail(self: object, pk: int) -> None:
+        raise OSError("disk")
+
+    monkeypatch.setattr("toad.acp.agent.DB.session_update_last_used", fail)
+
+    async def run() -> None:
+        agent, target = await _start_script(tmp_path, "import time\ntime.sleep(60)\n")
+        process = agent._process
+        assert process is not None
+        agent.session_pk = 1
+        await asyncio.wait_for(agent.stop(), timeout=6.0)
+        assert process.returncode is not None
+
+    asyncio.run(run())
+
+
+def test_cancelled_stop_kills_the_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_real_processes(monkeypatch)
+
+    async def wait(self: object, pk: int) -> None:
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr("toad.acp.agent.DB.session_update_last_used", wait)
+
+    async def run() -> None:
+        agent, target = await _start_script(tmp_path, "import time\ntime.sleep(60)\n")
+        process = agent._process
+        assert process is not None
+        agent.session_pk = 1
+        stop = asyncio.create_task(agent.stop())
+        await asyncio.sleep(0.2)
+        stop.cancel()
+        await asyncio.gather(stop, return_exceptions=True)
+        assert await asyncio.wait_for(process.wait(), timeout=3.0) != 0
+        assert agent._agent_task is not None
+        await asyncio.wait_for(agent._agent_task, timeout=4.0)
 
     asyncio.run(run())
