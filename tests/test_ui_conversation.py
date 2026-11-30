@@ -12,6 +12,7 @@ from textual.visual import RenderOptions
 from textual.widgets import Collapsible, Footer, Static
 
 from toad.acp import messages as acp_messages
+from toad import messages
 from toad.session_tracker import SessionDetails
 from toad.ui_tokens import TEXT_CONTRAST, contrast_ratio
 from toad.widgets.agent_response import AgentResponse
@@ -640,6 +641,82 @@ def test_prune_keeps_pending_and_in_progress_tools_only(project):
         steps,
         (80, 24),
     )
+
+
+def test_clear_command_that_removes_nothing_leaves_the_reader(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        window = conversation.window
+        await conversation.post(
+            AgentResponse("\n\n".join(f"line {index}" for index in range(60)))
+        )
+        await wait_for(pilot, lambda: window.max_scroll_y > 20)
+        await wait_for(pilot, lambda: window.scroll_y == window.max_scroll_y)
+        window.scroll_to(y=5, animate=False)
+        await wait_for(pilot, lambda: window.scroll_y == 5)
+        assert await conversation.slash_command("/toad:clear 5000")
+        await pilot.pause(0.3)
+        assert window.scroll_y == 5
+
+    drive(make_app(project, mode=None), steps, (80, 24))
+
+
+def test_submit_drops_a_stale_block_cursor(project):
+    """A block that was clicked earlier does not turn pruning off."""
+
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        first = await conversation.post(UserInput("first"))
+        conversation.cursor_offset = 0
+        conversation.refresh_block_cursor()
+        await pilot.pause(0.1)
+        conversation.post_message(messages.UserInputSubmitted("next", False))
+        await wait_for(pilot, lambda: conversation.cursor_offset == -1)
+        await conversation.post(
+            AgentResponse("\n\n".join(f"line {index}" for index in range(80)))
+        )
+        await wait_for(pilot, lambda: not first.is_attached)
+
+    drive(
+        make_app(project, mode=None, ui={"prune_low_mark": 100, "prune_excess": 20}),
+        steps,
+        (80, 24),
+    )
+
+
+def test_unfinished_tool_can_be_cleared_after_the_turn(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        pending = await conversation.post(tool_call("pending"))
+        conversation.turn = "agent"
+        await conversation.slash_command("/toad:clear")
+        await pilot.pause(0.2)
+        assert pending.is_attached
+        conversation.turn = "client"
+        await conversation.slash_command("/toad:clear")
+        await wait_for(pilot, lambda: not pending.is_attached)
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_automatic_expand_follows_the_status(project):
+    """Until the user expands or collapses the call."""
+    text = [{"type": "content", "content": {"type": "text", "text": "output"}}]
+
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        call = await conversation.post(tool_call("failed", content=text))
+        call.tool_call["kind"] = "execute"
+        await call.update_tool_call({**call.tool_call})
+        await wait_for(pilot, lambda: call.expanded)
+        await call.update_tool_call({**call.tool_call, "status": "completed"})
+        await wait_for(pilot, lambda: not call.expanded)
+        call.expand_block()
+        await call.update_tool_call({**call.tool_call, "status": "in_progress"})
+        await pilot.pause(0.1)
+        assert call.expanded
+
+    drive(make_app(project, mode=None), steps)
 
 
 def test_prune_keeps_tail_after_running_tools_exceeding_high_mark(project):

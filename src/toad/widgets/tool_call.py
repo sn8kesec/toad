@@ -1,4 +1,5 @@
 import re  # re2 doesn't have MULTILINE
+from contextlib import suppress
 from dataclasses import replace
 from typing import Iterable
 from rich.text import Text
@@ -15,6 +16,7 @@ from textual.css.styles import RulesMap
 from textual.strip import Strip
 from textual.style import Style
 from textual.visual import RenderOptions, Visual
+from textual.widget import AwaitMount
 from textual import containers
 from textual.widgets import Static, Markdown
 
@@ -242,8 +244,7 @@ class ToolCall(containers.VerticalGroup):
                 or (tool_call_expand == "fail" and status == "failed")
                 or (tool_call_expand == "both" and status in ("completed", "failed"))
             )
-            if should_expand:
-                self._set_auto_expanded(True)
+            self._set_auto_expanded(should_expand)
 
     @property
     def tool_call_header_content(self) -> StatusRow:
@@ -291,7 +292,8 @@ class ToolCall(containers.VerticalGroup):
                         else []
                     )
                     if widgets := list(self._compose_content(content)):
-                        tool_content.mount(*widgets)
+                        mounted = tool_content.mount(*widgets)
+                        self.call_later(self._update_cursor_after, mounted)
         from toad.widgets.conversation import Conversation
 
         try:
@@ -299,6 +301,15 @@ class ToolCall(containers.VerticalGroup):
         except NoMatches:
             pass
         else:
+            self.call_after_refresh(conversation.cursor.update_follow)
+
+    async def _update_cursor_after(self, mounted: AwaitMount) -> None:
+        """Fit the block cursor to content that was mounted by expanding."""
+        from toad.widgets.conversation import Conversation
+
+        await mounted
+        with suppress(NoMatches):
+            conversation = self.query_ancestor(Conversation)
             self.call_after_refresh(conversation.cursor.update_follow)
 
     @on(events.Click, "ToolCallHeader")

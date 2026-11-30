@@ -867,6 +867,8 @@ class Conversation(containers.Vertical):
     async def on_user_input_submitted(self, event: messages.UserInputSubmitted) -> None:
         if not event.body.strip():
             return
+        # A block picked earlier is no longer being read
+        self._reset_block_cursor()
         if event.shell:
             if await self.shell.is_busy():
                 if self.shell.terminal is not None:
@@ -1694,6 +1696,11 @@ class Conversation(containers.Vertical):
         self.call_after_refresh(self.check_prune)
         return widget
 
+    def _reset_block_cursor(self) -> None:
+        self.cursor_offset = -1
+        self.cursor.visible = False
+        self.cursor.follow(None)
+
     @property
     def _is_following_bottom(self) -> bool:
         return (
@@ -1710,13 +1717,17 @@ class Conversation(containers.Vertical):
             high_mark = low_mark + self.app.settings.get("ui.prune_excess", int)
             await self.prune_window(low_mark, high_mark)
 
-    async def prune_window(self, low_mark: int, high_mark: int) -> None:
+    async def prune_window(self, low_mark: int, high_mark: int) -> bool:
         """Remove older children to keep within a certain range.
 
         Args:
             low_mark: Height to aim for.
             high_mark: Height to start pruning.
+
+        Returns:
+            `True` if any children were removed.
         """
+        from toad.widgets.terminal_tool import TerminalTool
         from toad.widgets.tool_call import ToolCall
 
         assert high_mark >= low_mark
@@ -1725,10 +1736,15 @@ class Conversation(containers.Vertical):
 
         height = contents.virtual_size.height
         if height <= high_mark:
-            return
+            return False
         prune_children: list[Widget] = []
 
         def is_running_tool(widget: Widget) -> bool:
+            if self.turn == "client":
+                # The turn is over, so a call without a result never gets one
+                return False
+            if isinstance(widget, TerminalTool):
+                return not widget.released
             return isinstance(widget, ToolCall) and (
                 widget.tool_call is None
                 or widget.tool_call.get("status") in (None, "pending", "in_progress")
@@ -1765,8 +1781,9 @@ class Conversation(containers.Vertical):
             prune_children.reverse()
 
         if not prune_children:
-            return
+            return False
 
+        following = self._is_following_bottom
         cursor_block = self.cursor_block
         if cursor_block is None or cursor_block in prune_children:
             self.cursor_offset = -1
@@ -1797,8 +1814,9 @@ class Conversation(containers.Vertical):
                     self.cursor.visible = False
                     self.cursor.follow(None)
 
-        if (low_mark == 0 and self.cursor_offset == -1) or self._is_following_bottom:
+        if following:
             self.call_later(self.window.anchor)
+        return True
 
     async def new_terminal(self) -> Terminal:
         """Create a new interactive Terminal.
@@ -2124,8 +2142,7 @@ class Conversation(containers.Vertical):
                     severity="error",
                 )
                 return True
-            await self.prune_window(line_count, line_count)
-            if self.cursor_offset == -1:
+            if await self.prune_window(line_count, line_count):
                 self.call_later(self.window.anchor)
             return True
         elif command == "toad:rename":
