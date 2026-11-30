@@ -23,6 +23,7 @@ from toad.agent_schema import Agent as AgentData
 from toad.agent import AgentBase, AgentReady, AgentFail
 from toad.acp import protocol
 from toad.acp import api
+from toad.acp import files
 from toad.acp.api import API
 from toad.acp import messages
 from toad.acp.prompt import build as build_prompt
@@ -30,9 +31,11 @@ from toad.db import DB
 from toad import paths
 from toad import constants
 from toad.answer import Answer
+from toad.display_path import visible
 
 PROTOCOL_VERSION = 1
 MAX_LINE_BYTES = 10 * 1024 * 1024
+MAX_DIFF_BYTES = 1024 * 1024
 STOP_TIMEOUT_SECONDS = 2.0
 CLOSED_OUTPUT_TIMEOUT_SECONDS = 5.0
 DRAIN_TIMEOUT_SECONDS = 5.0
@@ -693,21 +696,114 @@ class Agent(AgentBase):
         }
         return result
 
+    async def _get_file_path(self, path: str, new_text: str | None = None) -> Path:
+        """Get the file an agent may read or write.
+
+        The user is asked about a file outside of the project, every time.
+
+        Args:
+            path: Path from the agent.
+            new_text: Text to write, or `None` to read.
+
+        Raises:
+            jsonrpc.JSONRPCError: If the agent may not use the file.
+
+        Returns:
+            The resolved path.
+        """
+        action = "read" if new_text is None else "write"
+
+        def resolve() -> files.ResolvedPath:
+            try:
+                return files.resolve_path(self.project_root_path, path)
+            except (OSError, ValueError) as error:
+                raise jsonrpc.JSONRPCError(
+                    f"Unable to {action} {path!r}; {error}"
+                ) from None
+
+        resolved = resolve()
+        if not resolved.outside:
+            return resolved.path
+
+        result_future: asyncio.Future[Answer | None] = asyncio.Future()
+        options: list[protocol.PermissionOption] = [
+            {"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+            {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+        ]
+        message = messages.RequestPermission(
+            options, self._outside_tool_call(resolved.path, new_text), result_future
+        )
+        answer = await result_future if self.post_message(message) else None
+        if answer is None:
+            raise jsonrpc.JSONRPCError(
+                f"The request to {action} {path!r} was cancelled. "
+                "It is outside of the project."
+            )
+        if answer.id != "allow":
+            raise jsonrpc.JSONRPCError(
+                f"The user refused the request to {action} {path!r}. "
+                "It is outside of the project."
+            )
+        # A symlink may have changed while the user was deciding
+        if resolve() != resolved:
+            raise jsonrpc.JSONRPCError(
+                f"Unable to {action} {path!r}; the path changed after it was approved."
+            )
+        return resolved.path
+
+    def _outside_tool_call(
+        self, path: Path, new_text: str | None
+    ) -> protocol.ToolCallUpdatePermissionRequest:
+        """Describe a file outside of the project, to ask the user about it.
+
+        Args:
+            path: Resolved path.
+            new_text: Text to write, or `None` to read.
+        """
+        if new_text is None:
+            return {
+                "toolCallId": "fs/read_text_file",
+                "kind": "read",
+                "title": f"Read a file outside the project: {visible(str(path))}",
+            }
+        tool_call: protocol.ToolCallUpdatePermissionRequest = {
+            "toolCallId": "fs/write_text_file",
+            "title": f"Write a file outside the project: {visible(str(path))}",
+        }
+        with suppress(OSError):
+            if (size := path.stat().st_size) > MAX_DIFF_BYTES:
+                new_size = len(new_text.encode("utf-8", "ignore"))
+                text = f"Replaces {size:,} bytes with {new_size:,} bytes."
+                return {
+                    **tool_call,
+                    "kind": "other",
+                    "content": [
+                        {"type": "content", "content": {"type": "text", "text": text}}
+                    ],
+                }
+        diff: protocol.ToolCallContentDiff = {
+            "type": "diff",
+            "path": str(path),
+            "newText": new_text,
+        }
+        with suppress(OSError):
+            diff["oldText"] = files.read_text(path, errors="replace")
+        return {**tool_call, "kind": "edit", "content": [diff]}
+
     @jsonrpc.expose("fs/read_text_file")
-    def rpc_read_text_file(
+    async def rpc_read_text_file(
         self,
         sessionId: str,
         path: str,
         line: int | None = None,
         limit: int | None = None,
     ) -> dict[str, str]:
-        """Read a file in the project."""
-        # TODO: what if the read is outside of the project path?
+        """Read a file. The user is asked first if it is outside of the project."""
         # https://agentclientprotocol.com/protocol/file-system#reading-files
-        read_path = self.project_root_path / path
+        read_path = await self._get_file_path(path)
         try:
-            text = read_path.read_text(encoding="utf-8", errors="ignore")
-        except IOError:
+            text = files.read_text(read_path)
+        except OSError:
             text = ""
         if line is not None:
             line = max(0, line - 1)
@@ -718,12 +814,13 @@ class Agent(AgentBase):
         return {"content": text}
 
     @jsonrpc.expose("fs/write_text_file")
-    def rpc_write_text_file(self, sessionId: str, path: str, content: str) -> None:
-        # TODO: What if the agent wants to write outside of the project path?
+    async def rpc_write_text_file(
+        self, sessionId: str, path: str, content: str
+    ) -> None:
+        """Write a file. The user is asked first if it is outside of the project."""
         # https://agentclientprotocol.com/protocol/file-system#writing-files
-
-        write_path = self.project_root_path / path
-        write_path.write_text(content, encoding="utf-8", errors="ignore")
+        write_path = await self._get_file_path(path, content)
+        files.write_text(write_path, content)
 
     # https://agentclientprotocol.com/protocol/schema#createterminalrequest
     @jsonrpc.expose("terminal/create")

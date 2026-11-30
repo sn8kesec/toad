@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Style tweak for compact prompt
 - Fix for overly wide question text
+- Agents ask before they read or write a file outside the project
 
 ## [0.6.20] - 2016-05-22
 
