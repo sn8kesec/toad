@@ -500,7 +500,7 @@ Prompt {
         }
     }
 
-    #info-container OptionPicker {
+    OptionPicker {
         border: none;
         background: $ui-raised;
         &:focus {

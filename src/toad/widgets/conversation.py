@@ -43,7 +43,7 @@ from toad.acp import messages as acp_messages
 from toad.app import ToadApp
 from toad.acp import protocol as acp_protocol
 from toad.answer import Answer
-from toad.agent_options import AgentOption
+from toad.agent_options import AgentOption, OptionError
 from toad.agent import AgentBase, AgentReady, AgentFail
 from toad.format_path import format_path
 from toad.directory_watcher import DirectoryWatcher, DirectoryChanged
@@ -1387,22 +1387,22 @@ class Conversation(containers.Vertical):
         if (agent := self.agent) is None:
             return
         try:
-            error = await agent.set_option(option, value)
-        except Exception as exception:
-            log.error(f"set_option failed: {exception!r}")
-            error = "The agent did not answer"
-        if error is not None:
+            option = await agent.set_option(option, value)
+        except Exception as error:
+            if not isinstance(error, OptionError):
+                log.error(f"set_option failed: {error!r}")
             self.notify(
-                error, title=f"Set {option.name}", severity="error", markup=False
+                str(error)
+                if isinstance(error, OptionError)
+                else "The agent did not answer",
+                title=f"Set {option.name}",
+                severity="error",
+                markup=False,
             )
             return
-        # The agent may have set another value than it was asked for
-        for new_option in self.agent_options:
-            if new_option.id == option.id:
-                option = new_option
         self.flash(
             Content.from_markup(
-                "$option changed to [b]$name",
+                "$option is now [b]$name",
                 option=option.name,
                 name=option.current_value.name,
             ),

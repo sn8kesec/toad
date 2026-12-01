@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fix for overly wide question text
 - Show the agent's model and effort, and change any option of the agent with ctrl+o
 - The approval card for an edit shows the files again, and does not cover the prompt
-- Accept tool calls whose output is text, which were shown as pending
+- A completed tool call whose output is text is no longer shown as pending
 - A project directory that is removed no longer types paths into the prompt
 - Show how many new blocks there are below, for a reader who scrolled up
 - Output does not move the block at the cursor, and leaving a terminal does not move a reader

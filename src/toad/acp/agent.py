@@ -32,14 +32,15 @@ from toad.db import DB
 from toad import paths
 from toad import constants
 from toad.agent_options import (
-    MODE_CATEGORY,
     AgentOption,
-    find_option,
+    OptionError,
+    has_mode_option,
     parse_modes,
     parse_options,
 )
 from toad.answer import Answer
 from toad.display_path import visible
+from toad.single_line import single_line
 from toad.log_writer import LogWriter, remove_old_logs
 
 PROTOCOL_VERSION = 1
@@ -321,6 +322,9 @@ class Agent(AgentBase):
         self.session_pk: int | None = session_pk
         self.tool_calls: dict[str, protocol.ToolCall] = {}
         self.options: list[AgentOption] = []
+        self._option_updates = 0
+        """Number of updates to the options that the agent has sent"""
+        self._option_lock = asyncio.Lock()
         self._message_target: MessagePump | None = None
 
         self._terminal_count: int = 0
@@ -592,12 +596,14 @@ class Agent(AgentBase):
 
             case {"sessionUpdate": "current_mode_update", "currentModeId": mode_id}:
                 self._set_session_mode(mode_id)
+                self._option_updates += 1
 
             case {
                 "sessionUpdate": "config_option_update",
                 "configOptions": config_options,
             }:
                 self._replace_config_options(config_options)
+                self._option_updates += 1
 
             case {"sessionUpdate": "usage_update", "used": used, "size": size}:
                 match update.get("cost"):
@@ -1459,6 +1465,8 @@ class Agent(AgentBase):
         response = await session_new_response.wait()
         assert response is not None
         self.session_id = response["sessionId"]
+        # Before anything that waits, as an update may follow the response
+        self._set_session_options(response)
 
         if self.supports_load_session:
             db = DB()
@@ -1474,8 +1482,6 @@ class Agent(AgentBase):
                     "agent_data": self._agent_data,
                 },
             )
-
-        self._set_session_options(response)
 
     async def acp_load_session(self) -> None:
         assert self.session_id is not None, "Session id must be set"
@@ -1502,9 +1508,12 @@ class Agent(AgentBase):
         Args:
             response: Response with the options, or the modes of an older agent.
         """
-        options = parse_options(response.get("configOptions")) or []
+        options = parse_options(response.get("configOptions"))
+        if options is None:
+            # An update may have come before the response
+            options = list(self.options)
         # An agent with a mode option may also send modes, which are the same
-        if find_option(options, MODE_CATEGORY) is None:
+        if not has_mode_option(options):
             if (mode_option := parse_modes(response.get("modes"))) is not None:
                 options.append(mode_option)
         self._set_options(options)
@@ -1525,7 +1534,7 @@ class Agent(AgentBase):
         """
         if (options := parse_options(config_options)) is None:
             return False
-        if find_option(options, MODE_CATEGORY) is None:
+        if not has_mode_option(options):
             options += [option for option in self.options if option.is_session_mode]
         self._set_options(options)
         return True
@@ -1598,24 +1607,46 @@ class Agent(AgentBase):
         else:
             return None
 
-    async def set_option(self, option: AgentOption, value: str) -> str | None:
-        if option.is_session_mode:
-            if (error := await self.acp_session_set_mode(value)) is None:
-                self._set_session_mode(value)
-            return error
+    async def set_option(self, option: AgentOption, value: str) -> AgentOption:
+        # One at a time, so that the last answer is for the last change
+        async with self._option_lock:
+            if option.is_session_mode:
+                await self._set_option_mode(value)
+            else:
+                await self._set_config_option(option.id, value)
+        for new_option in self.options:
+            if new_option.id == option.id:
+                return new_option
+        return option
+
+    async def _set_option_mode(self, mode_id: str) -> None:
+        updates = self._option_updates
+        if (error := await self.acp_session_set_mode(mode_id)) is not None:
+            raise OptionError(single_line(error).strip() or "Failed to set mode")
+        if updates == self._option_updates:
+            # The answer does not have the mode, but an update does
+            self._set_session_mode(mode_id)
+
+    async def _set_config_option(self, option_id: str, value: str) -> None:
         with self.request():
             set_response = api.session_set_config_option(
-                self.session_id, option.id, value
+                self.session_id, option_id, value
             )
         try:
             response = await set_response.wait()
         except jsonrpc.APIError as error:
             match error.data:
-                case {"details": str() as details}:
-                    return details
-            return error.message or "Failed to set the option"
-        self._replace_config_options((response or {}).get("configOptions"))
-        return None
+                case {"details": str() as details} if details.strip():
+                    message = details
+                case _:
+                    message = error.message
+            raise OptionError(
+                single_line(message).strip() or "Failed to set the option"
+            ) from None
+        # No wait between the answer and this, so a later update is not replaced
+        config_options = response.get("configOptions") if response else None
+        if not self._replace_config_options(config_options):
+            raise OptionError("The agent did not confirm the change")
 
     async def set_session_name(self, name: str) -> None:
         if self.session_pk is None:

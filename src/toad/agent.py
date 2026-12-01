@@ -5,7 +5,7 @@ from pathlib import Path
 from textual.content import Content
 from textual.message import Message
 
-from toad.agent_options import AgentOption
+from toad.agent_options import AgentOption, OptionError
 
 
 class AgentReady(Message):
@@ -39,17 +39,20 @@ class AgentBase(ABC):
             str: The stop reason.
         """
 
-    async def set_option(self, option: AgentOption, value: str) -> str | None:
+    async def set_option(self, option: AgentOption, value: str) -> AgentOption:
         """Set the value of an option.
 
         Args:
             option: One of the agent's options.
             value: One of the option's values.
 
+        Raises:
+            OptionError: If the option was not set.
+
         Returns:
-            An error message, or `None` if the option was set.
+            The option as it is now. The agent may have set another value.
         """
-        return "This agent has no options"
+        raise OptionError("This agent has no options")
 
     async def cancel(self) -> bool:
         """Cancel prompt.

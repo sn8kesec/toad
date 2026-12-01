@@ -10,6 +10,7 @@ from textual.binding import Binding
 from textual.command import Hit, Hits, Provider, DiscoveryHit
 from textual.content import Content
 from textual.events import ScreenResume
+from textual.markup import escape
 from textual.reactive import var, reactive
 from textual.widgets import Footer, OptionList, DirectoryTree, Tree
 from textual import containers
@@ -54,16 +55,21 @@ class OptionProvider(Provider):
             if (score := matcher.match(name)) > 0:
                 yield Hit(
                     score,
-                    matcher.highlight(name),
+                    # The match is marked up, so text with markup is not matched
+                    matcher.highlight(name) if "[" not in name else Content(name),
                     self._set(option, value),
-                    help=value.description,
+                    text=name,
+                    help=escape(value.description),
                 )
 
     async def discover(self) -> Hits:
         for name, option, value in self._commands():
             if option.category == MODE_CATEGORY:
                 yield DiscoveryHit(
-                    name, self._set(option, value), help=value.description
+                    Content(name),
+                    self._set(option, value),
+                    text=name,
+                    help=escape(value.description),
                 )
 
 

@@ -48,6 +48,7 @@ OPTION_INFO = {
     "effort-info": EFFORT_CATEGORY,
     "mode-info": MODE_CATEGORY,
 }
+HIDE_SETTINGS = {"AgentInfo": "agent-title", "StatusLine": "status-line"}
 MIN_PATH_WIDTH = 12
 
 
@@ -81,16 +82,16 @@ class OptionInfo(Label):
             if (
                 option.category == MODEL_CATEGORY
                 and current.value == "default"
-                and cell_len(current.description) <= self.MAX_WIDTH
+                and any(value.name == current.description for value in option.values)
             ):
-                # Claude Code describes its default by the name of the model
-                label = current.description or name
+                # Claude Code describes its default by the name of another value
+                label = current.description
             self.update(Content(label).truncate(self.MAX_WIDTH, ellipsis=True))
             self.tooltip = Content.from_markup(
                 "[b]$option[/]: $name\n$description\n\n[dim](click to change)",
                 option=option.name,
                 name=name,
-                description=option.current_value.description,
+                description=current.description,
             )
 
     def on_click(self, event: events.Click) -> None:
@@ -550,7 +551,10 @@ class Prompt(containers.VerticalGroup):
         def width(selector: str) -> int:
             margin = 2
             widget = self.query_one(f"#info-container {selector}", Label)
-            if widget.has_class("-hidden"):
+            # A dropped field is measured, and one that is hidden otherwise is not
+            if widget.has_class("-hidden") or self.app.has_class(
+                f"-hide-{HIDE_SETTINGS.get(selector)}"
+            ):
                 return 0
             content = widget.content
             return margin + (
@@ -743,6 +747,10 @@ class Prompt(containers.VerticalGroup):
 
     def on_resize(self) -> None:
         self.fit_info()
+
+    def on_mount(self) -> None:
+        # A setting may hide a field
+        self.app.settings_changed_signal.subscribe(self, lambda _: self.fit_info())
 
     def watch_multiline(self) -> None:
         self.update_prompt()
@@ -941,8 +949,9 @@ class Prompt(containers.VerticalGroup):
             yield OptionInfo("effort-info")
             yield CondensedPath().data_bind(path=Prompt.working_directory)
             yield StatusLine(markup=False).data_bind(status=Prompt.status)
-            yield OptionPicker().data_bind(agent_options=Prompt.agent_options)
             yield OptionInfo("mode-info")
+        # Not in the info row, which may be hidden
+        yield OptionPicker().data_bind(agent_options=Prompt.agent_options)
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         return True

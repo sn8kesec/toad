@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 
 import pytest
+
+from textual.content import Content
 
 from toad.acp import messages as acp_messages
 from toad.acp.agent import Agent
 from toad.acp.api import API
-from toad.agent_options import AgentOption, parse_modes, parse_options
+from toad.agent_options import AgentOption, OptionError, parse_modes, parse_options
 from toad.widgets.option_picker import OptionPicker
 
 from test_ui_approval_safety import Target, make_agent
@@ -124,7 +127,10 @@ class Recorder(Target):
 
 
 def currents(agent: Agent) -> dict[str, str]:
-    return {option.id: option.current for option in agent.options}
+    return {
+        "mode" if option.is_session_mode else option.id: option.current
+        for option in agent.options
+    }
 
 
 def update(agent: Agent, **fields) -> None:
@@ -159,6 +165,156 @@ def test_modes_are_kept_for_an_agent_with_no_mode_option(tmp_path, config):
     assert currents(agent)["mode"] == "code"
     update(agent, sessionUpdate="config_option_update", configOptions=[MODEL])
     assert currents(agent) == {"model": "opus", "mode": "code"}
+
+
+@pytest.mark.parametrize("category", [None, "other"])
+def test_config_option_named_mode_is_the_mode(tmp_path, category):
+    """The category is optional."""
+    mode = {key: value for key, value in MODE.items() if key != "category"}
+    if category:
+        mode["category"] = category
+    agent = make_agent(tmp_path, Recorder())
+    agent._set_session_options({"configOptions": [mode], "modes": MODES})
+    assert [option.id for option in agent.options] == ["mode"]
+    assert not agent.options[0].is_session_mode
+
+
+def test_response_with_no_options_keeps_an_earlier_update(tmp_path):
+    for response, expected in (
+        ({}, ["model"]),
+        ({"configOptions": None}, ["model"]),
+        ({"configOptions": []}, []),
+    ):
+        agent = make_agent(tmp_path, Recorder())
+        update(agent, sessionUpdate="config_option_update", configOptions=[MODEL])
+        agent._set_session_options(response)
+        assert [option.id for option in agent.options] == expected
+
+
+def held_call(agent: Agent, *lines: dict):
+    """Set the first option. The agent sends updates around its answer, in order."""
+
+    async def run():
+        agent.session_id = "s"
+        server_tasks = []
+
+        def send(request) -> None:
+            call_id = request.body["id"]
+
+            async def reader() -> None:
+                # As the agent's output is read: an answer, or a task for a request
+                for line in lines:
+                    if "result" in line:
+                        API.process_response({"jsonrpc": "2.0", "id": call_id, **line})
+                        continue
+                    params = {"sessionId": "s", "update": line}
+                    server_tasks.append(
+                        asyncio.create_task(
+                            agent.server.call(
+                                {
+                                    "jsonrpc": "2.0",
+                                    "method": "session/update",
+                                    "params": params,
+                                }
+                            )
+                        )
+                    )
+                    await asyncio.sleep(0)
+
+            server_tasks.append(asyncio.create_task(reader()))
+
+        agent.send = send
+        await asyncio.wait_for(agent.set_option(agent.options[0], "sonnet"), 5)
+        await asyncio.gather(*server_tasks)
+
+    asyncio.run(run())
+
+
+def config_update(current: str) -> dict:
+    return {
+        "sessionUpdate": "config_option_update",
+        "configOptions": [{**MODEL, "currentValue": current}],
+    }
+
+
+def test_the_last_message_of_the_agent_wins(tmp_path):
+    result = {"result": {"configOptions": [{**MODEL, "currentValue": "sonnet"}]}}
+    for lines, expected in (
+        ([config_update("opus"), result], "sonnet"),
+        ([result, config_update("opus")], "opus"),
+    ):
+        agent = make_agent(tmp_path, Recorder())
+        agent._set_session_options({"configOptions": [MODEL]})
+        held_call(agent, *lines)
+        assert currents(agent) == {"model": expected}
+
+
+def test_mode_update_during_a_set_is_kept(tmp_path):
+    agent = make_agent(tmp_path, Recorder())
+    agent._set_session_options({"modes": MODES})
+    update_mode = {"sessionUpdate": "current_mode_update", "currentModeId": "ask"}
+    held_call(agent, update_mode, {"result": {}})
+    assert currents(agent) == {"mode": "ask"}
+
+
+def test_options_are_set_one_at_a_time(tmp_path):
+    agent = make_agent(tmp_path, Recorder())
+    agent._set_session_options({"configOptions": [MODEL]})
+    sent: list[str] = []
+
+    async def run() -> None:
+        agent.session_id = "s"
+
+        def send(request) -> None:
+            body = request.body
+            sent.append(body["params"]["value"])
+            options = [{**MODEL, "currentValue": body["params"]["value"]}]
+            asyncio.get_running_loop().call_later(
+                0.05,
+                API.process_response,
+                {"jsonrpc": "2.0", "id": body["id"], "result": {"configOptions": options}},
+            )
+
+        agent.send = send
+        tasks = [
+            asyncio.create_task(agent.set_option(agent.options[0], value))
+            for value in ("sonnet", "opus")
+        ]
+        await asyncio.sleep(0.02)
+        assert sent == ["sonnet"]
+        await asyncio.gather(*tasks)
+
+    asyncio.run(run())
+    assert sent == ["sonnet", "opus"] and currents(agent) == {"model": "opus"}
+
+
+def test_new_session_sets_options_before_it_waits(tmp_path, monkeypatch):
+    """An update may follow the response while the session is stored."""
+    agent = make_agent(tmp_path, Recorder())
+    agent.agent_capabilities = {"loadSession": True}
+    agent._agent_data["identity"] = "fake"
+
+    class Database:
+        async def session_new(self, *args, **kwargs) -> int:
+            assert currents(agent) == {"model": "opus"}
+            agent._replace_config_options([{**MODEL, "currentValue": "sonnet"}])
+            return 1
+
+    monkeypatch.setattr("toad.acp.agent.DB", Database)
+
+    async def run() -> None:
+        def send(request) -> None:
+            result = {"sessionId": "s", "configOptions": [MODEL]}
+            asyncio.get_running_loop().call_soon(
+                API.process_response,
+                {"jsonrpc": "2.0", "id": request.body["id"], "result": result},
+            )
+
+        agent.send = send
+        await agent.acp_new_session()
+
+    asyncio.run(run())
+    assert currents(agent) == {"model": "sonnet"}
 
 
 def test_notification_replaces_the_options(tmp_path):
@@ -199,8 +355,8 @@ def test_set_option_replaces_the_options(tmp_path):
     agent = make_agent(tmp_path, Recorder())
     agent._set_session_options({"configOptions": ALL})
     changed = [{**MODEL, "currentValue": "sonnet"}, OTHER, MODE]
-    error, (body,) = answer_call(agent, "sonnet", {"configOptions": changed})
-    assert error is None
+    option, (body,) = answer_call(agent, "sonnet", {"configOptions": changed})
+    assert option == agent.options[0] and option.current == "sonnet"
     assert body["method"] == "session/set_config_option"
     assert body["params"] == {"sessionId": "s", "configId": "model", "value": "sonnet"}
     assert currents(agent) == {"model": "sonnet", "agent": "default", "mode": "manual"}
@@ -211,19 +367,27 @@ def test_failed_set_option_changes_nothing(tmp_path):
     agent._set_session_options({"configOptions": ALL})
     before = currents(agent)
     failure = {"code": -32000, "message": "No such model"}
-    error, _ = answer_call(agent, "sonnet", error=failure)
-    assert error == "No such model"
-    failure["data"] = {"details": "Not on your plan"}
-    error, _ = answer_call(agent, "sonnet", error=failure)
-    assert error == "Not on your plan"
+    for details, expected in (
+        (None, "No such model"),
+        ("Not on\n\x1b[1myour plan", "Not on [1myour plan"),
+        (" ", "No such model"),
+    ):
+        failure["data"] = {"details": details}
+        with pytest.raises(OptionError) as raised:
+            answer_call(agent, "sonnet", error=failure)
+        assert str(raised.value) == expected
+    # An answer with no options is not a success
+    for result in (None, {}, {"configOptions": "text"}):
+        with pytest.raises(OptionError, match="did not confirm"):
+            answer_call(agent, "sonnet", result)
     assert currents(agent) == before and len(target.options) == 1
 
 
 def test_set_session_mode(tmp_path):
     agent = make_agent(tmp_path, Recorder())
     agent._set_session_options({"modes": MODES})
-    error, (body,) = answer_call(agent, "code", {})
-    assert error is None and body["method"] == "session/set_mode"
+    option, (body,) = answer_call(agent, "code", {})
+    assert option.current == "code" and body["method"] == "session/set_mode"
     assert body["params"] == {"sessionId": "s", "modeId": "code"}
     assert currents(agent) == {"mode": "code"}
 
@@ -238,9 +402,11 @@ class OptionAgent(FakeAgent):
         self.sets: list[tuple[str, str]] = []
         self.error: str | None = None
 
-    async def set_option(self, option: AgentOption, value: str) -> str | None:
+    async def set_option(self, option: AgentOption, value: str) -> AgentOption:
         self.sets.append((option.id, value))
-        return self.error
+        if self.error is not None:
+            raise OptionError(self.error)
+        return replace(option, current=value)
 
 
 async def with_options(pilot, items=ALL):
@@ -331,6 +497,114 @@ def test_failed_set_is_shown(project):
     drive(make_app(project, mode=None), steps)
 
 
+def test_message_names_the_new_value(project, tmp_path):
+    """With the agent and the conversation, whose messages are queued."""
+
+    async def steps(pilot) -> None:
+        conversation, _ = await with_agent(pilot)
+        agent = make_agent(tmp_path, conversation)
+        conversation.agent = agent
+        agent.session_id = "s"
+        agent._set_session_options({"configOptions": ALL})
+        await wait_for(pilot, lambda: len(conversation.agent_options) == 4)
+
+        def send(request) -> None:
+            body = request.body
+            options = [{**MODEL, "currentValue": body["params"]["value"]}, *ALL[1:]]
+            asyncio.get_running_loop().call_soon(
+                API.process_response,
+                {"jsonrpc": "2.0", "id": body["id"], "result": {"configOptions": options}},
+            )
+
+        agent.send = send
+        picker = conversation.prompt.option_picker
+        picker.open("model")
+        await wait_for(pilot, lambda: picker.has_focus)
+        await pilot.press("down", "enter")
+        await wait_for(pilot, lambda: "Model is now Sonnet" in screen_text(pilot.app))
+        assert conversation.agent_options[0].current == "sonnet"
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_update_keeps_the_row_the_user_is_on(project):
+    async def steps(pilot) -> None:
+        conversation, agent, picker = await with_options(pilot)
+        picker.open("mode")
+        await wait_for(pilot, lambda: picker.has_focus)
+        await pilot.press("down")
+        # Another option changes, and the values of this one are in another order
+        mode = {**MODE, "options": MODE["options"][::-1]}
+        changed = [{**MODEL, "currentValue": "sonnet"}, EFFORT, OTHER, mode]
+        conversation.post_message(acp_messages.SetOptions(parse_options(changed)))
+        await wait_for(pilot, lambda: conversation.agent_options[0].current == "sonnet")
+        await pilot.pause(0.2)
+        await pilot.press("enter")
+        await wait_for(pilot, lambda: agent.sets == [("mode", "bypass")])
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_selection_of_a_row_that_was_replaced_is_ignored(project):
+    async def steps(pilot) -> None:
+        conversation, agent, picker = await with_options(pilot)
+        picker.open("mode")
+        await wait_for(pilot, lambda: picker.has_focus)
+        await pilot.pause(0.2)
+        selected = picker.OptionSelected(picker, picker.get_option_at_index(1), 1)
+        mode = {**MODE, "options": MODE["options"][::-1]}
+        picker.agent_options = parse_options([MODEL, mode])
+        picker.on_row_selected(selected)
+        await pilot.pause(0.2)
+        assert agent.sets == [] and picker.has_focus
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_picker_closes_when_there_are_no_options(project):
+    async def steps(pilot) -> None:
+        conversation, agent, picker = await with_options(pilot)
+        await pilot.press("ctrl+o")
+        await wait_for(pilot, lambda: picker.has_focus)
+        conversation.post_message(acp_messages.SetOptions([]))
+        await wait_for(pilot, lambda: not picker.has_focus)
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_picker_opens_with_the_info_bar_hidden(project):
+    async def steps(pilot) -> None:
+        conversation, agent, picker = await with_options(pilot)
+        assert not conversation.query_one("#info-container").display
+        await pilot.press("ctrl+o")
+        await wait_for(pilot, lambda: picker.has_focus)
+        await wait_for(pilot, lambda: "Effort" in screen_text(pilot.app))
+        container = conversation.prompt.query_one("#prompt-container")
+        before = container.region
+        await pilot.press("escape")
+        await wait_for(pilot, lambda: not picker.has_focus)
+        await pilot.pause(0.2)
+        # The picker is over the screen, and takes no room
+        assert container.region == before
+
+    drive(make_app(project, mode=None, ui={"info-bar": False}), steps)
+
+
+def test_long_names_leave_room(project):
+    long = select("model", "a", "a", category="model", name="N" * 200)
+    long["options"][0]["name"] = "V" * 200
+
+    async def steps(pilot) -> None:
+        conversation, agent, picker = await with_options(pilot, [long, MODE])
+        await pilot.press("ctrl+o")
+        await wait_for(pilot, lambda: picker.has_focus)
+        await pilot.pause(0.2)
+        assert "Manual" in rows(picker)[-1]
+        assert "V" * 31 not in "".join(rows(picker))
+
+    drive(make_app(project, mode=None), steps)
+
+
 def test_agent_with_modes_only_lists_them_at_once(project):
     async def steps(pilot) -> None:
         conversation, agent, picker = await with_options(pilot, [MODE])
@@ -415,15 +689,39 @@ def test_info_row_drops_fields_in_order(project, width, expected):
     drive(make_app(project, mode=None), steps, (width, 30))
 
 
+@pytest.mark.parametrize("hidden", ["status-line", "agent-title"])
+def test_hidden_field_takes_no_room(project, hidden):
+    """There is room for the effort when a field that was before it is hidden."""
+
+    async def steps(pilot) -> None:
+        conversation, agent, picker = await with_options(pilot)
+        pilot.app.settings.set("sidebar.hide", True)
+        conversation.agent_info = "Fake agent"
+        conversation.status = "42.1K (4%)"
+        effort = conversation.query_one("#effort-info")
+        await wait_for(pilot, lambda: not effort.display)
+        pilot.app.settings.set(f"ui.{hidden}", False)
+        await wait_for(pilot, lambda: effort.display)
+        pilot.app.settings.set(f"ui.{hidden}", True)
+        await wait_for(pilot, lambda: not effort.display)
+        # It stays so
+        await pilot.pause(0.5)
+        assert not effort.display
+
+    drive(make_app(project, mode=None), steps, (44, 30))
+
+
 def test_default_model_is_shown_by_its_description(project):
     model = select("model", "default", "default", "opus", category="model")
     model["options"][0] |= {"name": "Default (recommended)", "description": "Opus 5.5"}
+    model["options"][1]["name"] = "Opus 5.5"
 
     async def steps(pilot) -> None:
         conversation, agent, picker = await with_options(pilot, [model, MODE])
         info = conversation.query_one("#model-info")
         assert str(info.content) == "Opus 5.5"
-        model["options"][0]["description"] = "A model chosen for you by the agent"
+        # A short description that is not the name of a model
+        model["options"][0]["description"] = "Recommended"
         conversation.post_message(acp_messages.SetOptions(parse_options([model, MODE])))
         await wait_for(pilot, lambda: str(info.content) == "Default (recommended)")
 
@@ -438,6 +736,14 @@ def test_palette_lists_the_options(project):
         provider = OptionProvider(pilot.app.screen)
         names = [name async for name in aiter_names(provider)]
         assert names == ["Manual", "Bypass"]
+        # Text from the agent is not markup
+        mode = select("mode", "a", "a", category="mode")
+        mode["options"][0] |= {"name": "Plan [/]", "description": "Plan [beta] [/]"}
+        pilot.app.screen.conversation.agent_options = parse_options([MODEL, mode])
+        assert [name async for name in aiter_names(provider)] == ["Plan [/]"]
+        (hit,) = [hit async for hit in provider.search("plan")]
+        assert str(hit.match_display) == hit.text == "Plan [/]"
+        assert Content.from_markup(hit.help).plain == "Plan [beta] [/]"
         hits = [hit async for hit in provider.search("sonnet")]
         assert len(hits) == 1
         await hits[0].command()

@@ -7,6 +7,8 @@ from typing import Iterable, Iterator
 
 from toad.single_line import single_line
 
+SESSION_MODE_ID = "session/set_mode"
+"""Id of the option made from session modes, which no option of an agent has."""
 MODE_CATEGORY = "mode"
 MODEL_CATEGORY = "model"
 EFFORT_CATEGORY = "thought_level"
@@ -42,6 +44,10 @@ class AgentOption:
             if value.value == self.current:
                 return value
         return OptionValue(self.current, single_line(self.current))
+
+
+class OptionError(Exception):
+    """An option could not be set. The message is for the user."""
 
 
 def _text(item: dict, key: str) -> str:
@@ -117,7 +123,7 @@ def parse_modes(modes: object) -> AgentOption | None:
             )
             if values:
                 return AgentOption(
-                    "mode",
+                    SESSION_MODE_ID,
                     "Mode",
                     current,
                     values,
@@ -127,9 +133,17 @@ def parse_modes(modes: object) -> AgentOption | None:
     return None
 
 
+def has_mode_option(options: Iterable[AgentOption]) -> bool:
+    """Do the agent's options have its mode? The category may be missing."""
+    return any(
+        option.category == MODE_CATEGORY or option.id == MODE_CATEGORY
+        for option in options
+    )
+
+
 def find_option(options: Iterable[AgentOption], category: str) -> AgentOption | None:
-    """Get the first option in a category."""
+    """Get the first option in a category, which an agent may leave out."""
     for option in options:
-        if option.category == category:
+        if (option.category or option.id) == category:
             return option
     return None
