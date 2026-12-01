@@ -144,7 +144,8 @@ class LogWriter:
         with suppress(FileNotFoundError):
             size = self.path.stat().st_size
             # A log from an earlier version may be readable by others
-            self.path.chmod(0o600)
+            with suppress(OSError):
+                self.path.chmod(0o600)
             if self._rotate and size >= MAX_BYTES:
                 self.path.replace(self.path.with_name(f"{self.path.name}.1"))
         descriptor = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)

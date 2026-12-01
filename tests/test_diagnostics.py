@@ -79,6 +79,19 @@ def test_rotated_log_is_private(tmp_path, monkeypatch):
     assert stat.S_IMODE(older.stat().st_mode) == 0o600
 
 
+def test_log_whose_mode_cannot_change_is_written(tmp_path, monkeypatch):
+    def fail(self, mode: int) -> None:
+        raise PermissionError
+
+    path = tmp_path / "log.txt"
+    path.write_text("")
+    monkeypatch.setattr(Path, "chmod", fail)
+    log = LogWriter(path)
+    log.write("line")
+    (line,) = finish(log)
+    assert line.endswith(" line")
+
+
 def test_log_named_by_the_user_replaces_no_other_file(tmp_path, monkeypatch):
     monkeypatch.setattr(log_writer, "MAX_BYTES", 10)
     monkeypatch.setenv("TOAD_LOG", str(tmp_path / "run"))

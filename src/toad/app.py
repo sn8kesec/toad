@@ -682,7 +682,7 @@ class ToadApp(App, inherit_bindings=False):
     async def on_mount(self) -> None:
         from textual._files import generate_datetime_filename
 
-        filename = generate_datetime_filename("stalls", ".txt")
+        filename = generate_datetime_filename(f"stalls_{os.getpid()}", ".txt")
         self._stall_watchdog = StallWatchdog(LogWriter(paths.get_log() / filename))
         self._stall_watchdog.start()
         # An id for usage data is made only if that is turned on
