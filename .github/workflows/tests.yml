@@ -7,8 +7,13 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      os:
+        description: Runner. macOS runs only from here.
+        type: choice
+        default: macos-latest
+        options: [macos-latest, ubuntu-latest]
       pytest-workers:
-        description: Pytest workers for an Ubuntu timing run (auto is the baseline)
+        description: Pytest workers (auto is the baseline for a timing run)
         type: choice
         default: auto
         options: [auto, '2', '4']
@@ -18,33 +23,58 @@ permissions:
 
 jobs:
   pytest:
-    # The run-ci label opts a draft into CI, including subsequent pushes.
+    name: pytest (${{ inputs.os || 'ubuntu-latest' }})
+    # Adding the run-ci label to a draft tests its current commit. Pushing to a
+    # draft does not, so remove the label and add it again to test a later commit.
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.action == 'labeled' &&
        github.event.pull_request.draft && github.event.label.name == 'run-ci') ||
-      (github.event.action != 'labeled' &&
-       (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'run-ci')))
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
-    runs-on: ${{ matrix.os }}
+      (github.event.action != 'labeled' && !github.event.pull_request.draft)
+    runs-on: ${{ inputs.os || 'ubuntu-latest' }}
     concurrency:
-      # A new test job replaces the previous one for this PR and OS. A skipped
-      # job leaves active jobs alone, and each main push or manual run is independent.
-      group: ${{ github.workflow }}-${{ matrix.os }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+      # A new test job replaces the previous one for this PR. A skipped job leaves
+      # active jobs alone, and each main push or manual run is independent.
+      group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
       cancel-in-progress: true
     timeout-minutes: 30
     env:
       # Four workers cut Ubuntu pytest time from 8 minutes to 5 in the benchmark.
-      PYTEST_WORKERS: ${{ inputs.pytest-workers || (matrix.os == 'ubuntu-latest' && '4' || 'auto') }}
+      PYTEST_WORKERS: ${{ inputs.pytest-workers || '4' }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Get the content under test
+        id: content
+        # The tree covers the branch merged with main, so a change to either counts.
+        run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+      - name: Look for a pass of the same content
+        id: passed
+        # Marking a tested draft as ready changes nothing. A rerun always tests.
+        if: github.event_name == 'pull_request' && github.run_attempt == 1
+        uses: actions/cache/restore@v4
+        with:
+          path: .tests-passed
+          key: tests-passed-${{ runner.os }}-${{ steps.content.outputs.tree }}
+      - name: Report the earlier pass
+        if: steps.passed.outputs.cache-hit == 'true'
+        run: echo "::notice::Already passed in $(cat .tests-passed)"
       - uses: astral-sh/setup-uv@v6
-      - run: uv sync --locked
+        if: steps.passed.outputs.cache-hit != 'true'
+      - if: steps.passed.outputs.cache-hit != 'true'
+        run: uv sync --locked
       - name: Run pytest with timings (${{ env.PYTEST_WORKERS }} workers)
+        if: steps.passed.outputs.cache-hit != 'true'
         # Verbose output names each test when it starts, even if it hangs.
         run: uv run --locked pytest -v --durations=20 -n "$PYTEST_WORKERS"
+      - name: Record the pass
+        if: github.event_name == 'pull_request' && steps.passed.outputs.cache-hit != 'true'
+        run: echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > .tests-passed
+      - uses: actions/cache/save@v4
+        if: github.event_name == 'pull_request' && steps.passed.outputs.cache-hit != 'true'
+        # The result does not depend on the cache
+        continue-on-error: true
+        with:
+          path: .tests-passed
+          key: tests-passed-${{ runner.os }}-${{ steps.content.outputs.tree }}
