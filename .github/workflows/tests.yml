@@ -1,4 +1,7 @@
 name: Tests
+# The commit under test, which a later run looks for. For a pull request, it merges
+# the branch with main.
+run-name: Tests of ${{ github.sha }}
 
 on:
   pull_request:
@@ -7,44 +10,82 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      os:
+        description: Runner. macOS runs only from here.
+        type: choice
+        default: macos-latest
+        options: [macos-latest, ubuntu-latest]
       pytest-workers:
-        description: Pytest workers for an Ubuntu timing run (auto is the baseline)
+        description: Pytest workers (auto is the baseline for a timing run)
         type: choice
         default: auto
         options: [auto, '2', '4']
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   pytest:
-    # The run-ci label opts a draft into CI, including subsequent pushes.
+    # Adding the run-ci label to a draft tests its current commit. Pushing to a
+    # draft does not, so remove the label and add it again to test a later commit.
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.action == 'labeled' &&
        github.event.pull_request.draft && github.event.label.name == 'run-ci') ||
-      (github.event.action != 'labeled' &&
-       (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'run-ci')))
+      (github.event.action != 'labeled' && !github.event.pull_request.draft)
     strategy:
-      fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
+        # A matrix, so that a skipped job has another name than one that tests
+        os: ${{ fromJSON(format('["{0}"]', inputs.os || 'ubuntu-latest')) }}
     runs-on: ${{ matrix.os }}
     concurrency:
-      # A new test job replaces the previous one for this PR and OS. A skipped
-      # job leaves active jobs alone, and each main push or manual run is independent.
-      group: ${{ github.workflow }}-${{ matrix.os }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-      cancel-in-progress: true
+      # A new test job replaces the previous one for this PR. Marking a PR ready
+      # waits for the active job, to use its result. A skipped job leaves active
+      # jobs alone, and each main push or manual run is independent.
+      group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+      cancel-in-progress: ${{ github.event.action != 'ready_for_review' }}
     timeout-minutes: 30
     env:
       # Four workers cut Ubuntu pytest time from 8 minutes to 5 in the benchmark.
-      PYTEST_WORKERS: ${{ inputs.pytest-workers || (matrix.os == 'ubuntu-latest' && '4' || 'auto') }}
+      PYTEST_WORKERS: ${{ inputs.pytest-workers || '4' }}
     steps:
+      - name: Look for a pass of the same commit
+        id: passed
+        # Marking a tested draft as ready changes nothing. A rerun always tests.
+        if: github.event.action == 'ready_for_review' && github.run_attempt == 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        # The last run counts, with the result of its last attempt. Its conclusion
+        # may follow the end of its job. If there is none, the tests run.
+        run: |
+          for _ in 1 2 3 4 5 6; do
+            result=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/tests.yml/runs?event=pull_request&head_sha=$HEAD_SHA&per_page=100" --jq '
+              [.workflow_runs[]
+               | select(.id != (env.GITHUB_RUN_ID | tonumber))
+               | select(.display_title == "Tests of " + env.GITHUB_SHA)
+               | select(.conclusion != "skipped")]
+              | sort_by(.run_started_at) | last // empty
+              | "\(.conclusion // "pending") \(.html_url)"') || result=
+            [ "${result%% *}" = pending ] || break
+            sleep 5
+          done
+          url=
+          if [ "${result%% *}" = success ]; then url=${result#* }; fi
+          if [ -n "$url" ]; then
+            echo "url=$url" >> "$GITHUB_OUTPUT"
+            echo "::notice::Already passed in $url"
+          fi
       - uses: actions/checkout@v4
+        if: steps.passed.outputs.url == ''
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v6
-      - run: uv sync --locked
+        if: steps.passed.outputs.url == ''
+      - if: steps.passed.outputs.url == ''
+        run: uv sync --locked
       - name: Run pytest with timings (${{ env.PYTEST_WORKERS }} workers)
+        if: steps.passed.outputs.url == ''
         # Verbose output names each test when it starts, even if it hangs.
         run: uv run --locked pytest -v --durations=20 -n "$PYTEST_WORKERS"
