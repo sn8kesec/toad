@@ -12,7 +12,14 @@ from textual.content import Content
 from toad.acp import messages as acp_messages
 from toad.acp.agent import Agent
 from toad.acp.api import API
-from toad.agent_options import AgentOption, OptionError, parse_modes, parse_options
+from toad.agent_options import (
+    AgentOption,
+    OptionError,
+    find_option,
+    parse_modes,
+    parse_options,
+)
+from toad.visuals.columns import Columns
 from toad.widgets.option_picker import OptionPicker
 
 from test_ui_approval_safety import Target, make_agent
@@ -54,7 +61,7 @@ def test_options_keep_the_order_of_the_agent():
     options = parse_options(ALL)
     assert [option.id for option in options] == ["model", "effort", "agent", "mode"]
     assert options[0].current_value.name == "Opus"
-    assert options[2].category == ""
+    assert options[2].category == "agent"
 
 
 def test_grouped_values():
@@ -167,16 +174,22 @@ def test_modes_are_kept_for_an_agent_with_no_mode_option(tmp_path, config):
     assert currents(agent) == {"model": "opus", "mode": "code"}
 
 
-@pytest.mark.parametrize("category", [None, "other"])
-def test_config_option_named_mode_is_the_mode(tmp_path, category):
+def test_config_option_named_mode_is_the_mode(tmp_path):
     """The category is optional."""
     mode = {key: value for key, value in MODE.items() if key != "category"}
-    if category:
-        mode["category"] = category
     agent = make_agent(tmp_path, Recorder())
     agent._set_session_options({"configOptions": [mode], "modes": MODES})
-    assert [option.id for option in agent.options] == ["mode"]
-    assert not agent.options[0].is_session_mode
+    (option,) = agent.options
+    assert option.id == option.category == "mode" and not option.is_session_mode
+
+
+def test_config_option_of_another_category_is_not_the_mode(tmp_path):
+    agent = make_agent(tmp_path, Recorder())
+    mode = {**MODE, "category": "other"}
+    agent._set_session_options({"configOptions": [mode], "modes": MODES})
+    assert [option.is_session_mode for option in agent.options] == [False, True]
+    assert find_option(agent.options, "mode") == agent.options[1]
+    assert len({option.id for option in agent.options}) == 2
 
 
 def test_response_with_no_options_keeps_an_earlier_update(tmp_path):
@@ -255,6 +268,21 @@ def test_mode_update_during_a_set_is_kept(tmp_path):
     update_mode = {"sessionUpdate": "current_mode_update", "currentModeId": "ask"}
     held_call(agent, update_mode, {"result": {}})
     assert currents(agent) == {"mode": "ask"}
+
+
+def test_update_of_other_options_during_a_set_of_the_mode(tmp_path):
+    agent = make_agent(tmp_path, Recorder())
+    agent._set_session_options({"modes": MODES})
+    held_call(agent, config_update("opus"), {"result": {}})
+    assert currents(agent) == {"model": "opus", "mode": "sonnet"}
+
+
+def test_option_that_is_gone_after_a_set(tmp_path):
+    agent = make_agent(tmp_path, Recorder())
+    agent._set_session_options({"configOptions": [MODEL]})
+    with pytest.raises(OptionError, match="no longer offers Model"):
+        answer_call(agent, "sonnet", {"configOptions": []})
+    assert agent.options == []
 
 
 def test_options_are_set_one_at_a_time(tmp_path):
@@ -545,6 +573,31 @@ def test_update_keeps_the_row_the_user_is_on(project):
     drive(make_app(project, mode=None), steps)
 
 
+@pytest.mark.parametrize(
+    "current, expected", [("c", [("mode", "d")]), ("withdrawn", [("mode", "c")])]
+)
+def test_highlighted_value_is_withdrawn(project, current, expected):
+    async def steps(pilot) -> None:
+        mode = select("mode", "c", "a", "b", "c", "d", category="mode")
+        conversation, agent, picker = await with_options(pilot, [mode])
+        picker.open("mode")
+        await wait_for(pilot, lambda: picker.has_focus)
+        await pilot.press("up")
+        a, b, c, d = mode["options"]
+        changed = {**mode, "currentValue": current, "options": [a, c, d]}
+        picker.agent_options = parse_options([changed])
+        # Enter is not a choice of a value the user was not on
+        await pilot.press("enter")
+        await pilot.pause(0.2)
+        assert agent.sets == []
+        picker.open("mode")
+        await wait_for(pilot, lambda: picker.has_focus)
+        await pilot.press("down", "enter")
+        await wait_for(pilot, lambda: agent.sets == expected)
+
+    drive(make_app(project, mode=None), steps)
+
+
 def test_selection_of_a_row_that_was_replaced_is_ignored(project):
     async def steps(pilot) -> None:
         conversation, agent, picker = await with_options(pilot)
@@ -603,6 +656,16 @@ def test_long_names_leave_room(project):
         assert "V" * 31 not in "".join(rows(picker))
 
     drive(make_app(project, mode=None), steps)
+
+
+@pytest.mark.parametrize("width", [1, 10, 25, 80])
+def test_columns_are_drawn_at_the_given_width(width):
+    columns = Columns("auto", "auto", "flex")
+    columns.add_row("a" * 12, "b" * 12, "a description")
+    columns.add_row("a", "b", "")
+    for row in range(2):
+        for strip in columns.render(row, width):
+            assert sum(segment.cell_length for segment in strip) == width
 
 
 @pytest.mark.parametrize("width, height", [(40, 5), (120, 2)])

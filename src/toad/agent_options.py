@@ -8,7 +8,7 @@ from typing import Iterable, Iterator
 from toad.single_line import single_line
 
 SESSION_MODE_ID = "session/set_mode"
-"""Id of the option made from session modes, which no option of an agent has."""
+"""Id of the option made from session modes."""
 MODE_CATEGORY = "mode"
 MODEL_CATEGORY = "model"
 EFFORT_CATEGORY = "thought_level"
@@ -33,6 +33,7 @@ class AgentOption:
     current: str
     values: tuple[OptionValue, ...]
     category: str = ""
+    """The category, or the id if the agent left the category out"""
     description: str = ""
     is_session_mode: bool = False
     """Is this the session modes of an agent with no mode option?"""
@@ -95,7 +96,7 @@ def parse_options(items: object) -> list[AgentOption] | None:
                         _text(item, "name") or single_line(id),
                         current,
                         values,
-                        _text(item, "category"),
+                        _text(item, "category") or id,
                         _text(item, "description"),
                     )
     return list(options.values())
@@ -134,16 +135,13 @@ def parse_modes(modes: object) -> AgentOption | None:
 
 
 def has_mode_option(options: Iterable[AgentOption]) -> bool:
-    """Do the agent's options have its mode? The category may be missing."""
-    return any(
-        option.category == MODE_CATEGORY or option.id == MODE_CATEGORY
-        for option in options
-    )
+    """Do the agent's options have its mode?"""
+    return find_option(options, MODE_CATEGORY) is not None
 
 
 def find_option(options: Iterable[AgentOption], category: str) -> AgentOption | None:
-    """Get the first option in a category, which an agent may leave out."""
+    """Get the first option in a category."""
     for option in options:
-        if (option.category or option.id) == category:
+        if option.category == category:
             return option
     return None

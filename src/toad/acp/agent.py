@@ -322,8 +322,8 @@ class Agent(AgentBase):
         self.session_pk: int | None = session_pk
         self.tool_calls: dict[str, protocol.ToolCall] = {}
         self.options: list[AgentOption] = []
-        self._option_updates = 0
-        """Number of updates to the options that the agent has sent"""
+        self._mode_updates = 0
+        """Number of updates to the session mode that the agent has sent"""
         self._option_lock = asyncio.Lock()
         self._message_target: MessagePump | None = None
 
@@ -596,14 +596,13 @@ class Agent(AgentBase):
 
             case {"sessionUpdate": "current_mode_update", "currentModeId": mode_id}:
                 self._set_session_mode(mode_id)
-                self._option_updates += 1
+                self._mode_updates += 1
 
             case {
                 "sessionUpdate": "config_option_update",
                 "configOptions": config_options,
             }:
                 self._replace_config_options(config_options)
-                self._option_updates += 1
 
             case {"sessionUpdate": "usage_update", "used": used, "size": size}:
                 match update.get("cost"):
@@ -1617,13 +1616,13 @@ class Agent(AgentBase):
         for new_option in self.options:
             if new_option.id == option.id:
                 return new_option
-        return option
+        raise OptionError(f"The agent no longer offers {option.name}")
 
     async def _set_option_mode(self, mode_id: str) -> None:
-        updates = self._option_updates
+        updates = self._mode_updates
         if (error := await self.acp_session_set_mode(mode_id)) is not None:
             raise OptionError(single_line(error).strip() or "Failed to set mode")
-        if updates == self._option_updates:
+        if updates == self._mode_updates:
             # The answer does not have the mode, but an update does
             self._set_session_mode(mode_id)
 
