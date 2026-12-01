@@ -801,7 +801,8 @@ class Conversation(containers.Vertical):
             if (cursor_block := self.cursor_block) is None:
                 return False
             elif isinstance(cursor_block, ExpandProtocol):
-                if not cursor_block.can_expand():
+                if cursor_block is self._agent_thought:
+                    # The agent adds to it
                     return None if action == "expand_block" else False
                 if action == "expand_block":
                     return False if cursor_block.is_block_expanded() else True

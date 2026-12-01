@@ -42,6 +42,7 @@ def test_blocks_have_one_left_edge(project):
             MarkdownNote("Note"),
             # Its border is at the first cell
             Note("Note", classes="-error"),
+            MarkdownNote("Note", classes="-stop-reason"),
         ):
             block = await conversation.post(widget)
             await pilot.pause(0.2)
@@ -69,7 +70,7 @@ def test_rail_is_beside_the_selected_block(project):
     async def steps(pilot) -> None:
         conversation = pilot.app.screen.conversation
         await conversation.post(UserInput("Hello"))
-        response = await conversation.post(AgentResponse("one\n\ntwo\n\nthree"))
+        await conversation.post(AgentResponse("one\n\ntwo\n\nthree"))
         await pilot.pause(0.2)
         assert rail(conversation) == []
         await pilot.press("alt+up")
@@ -178,6 +179,19 @@ def test_thought_stays_open_for_a_reader(project):
         await pilot.press("space")
         await wait_for(pilot, lambda: thought.region.height == 1)
         await wait_for(pilot, lambda: rail(conversation) == [thought.region.y])
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_full_title_of_a_tool_call_with_no_output(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        call = await conversation.post(tool_call("completed", "word " * 90))
+        await pilot.pause(0.2)
+        await pilot.press("alt+up")
+        await wait_for(pilot, lambda: conversation.cursor_block is call)
+        await pilot.press("space")
+        await wait_for(pilot, lambda: call.size.height > 2)
 
     drive(make_app(project, mode=None), steps)
 

@@ -12,7 +12,7 @@ Note,MarkdownNote {
     }    
     &.-stop-reason {        
         border: round $error 50%;        
-        padding: 0 1;
+        padding: 0 1 0 0;
         MarkdownH2 {           
             margin: 1 0 1 0;
         }
