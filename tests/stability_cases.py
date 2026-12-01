@@ -626,6 +626,7 @@ async def prune_running_tool(harness: Harness) -> bool:
 async def hidden_diff(harness: Harness) -> bool:
     from textual_diff_view import DiffView
 
+    harness.conversation.app.settings.set("tools.expand", "never")
     diff = {"type": "diff", "path": "a.py", "oldText": "a\n", "newText": "b\n"}
     widget_id = harness.post_tool_call("tool", status="completed", content=[diff])
     await harness.pilot.pause(1)
