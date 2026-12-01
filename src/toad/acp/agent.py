@@ -42,8 +42,10 @@ from toad.answer import Answer
 from toad.display_path import visible
 from toad.single_line import single_line
 from toad.log_writer import LogWriter, remove_old_logs
+from toad.session_tracker import DEFAULT_TITLE
 
 PROTOCOL_VERSION = 1
+MAX_TITLE_LENGTH = 200
 MAX_LINE_BYTES = 10 * 1024 * 1024
 STOP_TIMEOUT_SECONDS = 2.0
 CLOSED_OUTPUT_TIMEOUT_SECONDS = 5.0
@@ -325,6 +327,8 @@ class Agent(AgentBase):
         self._option_updates = 0
         """Number of updates to the options that the agent has sent"""
         self._option_lock = asyncio.Lock()
+        self._renamed = False
+        """Did the user name the session?"""
         self._message_target: MessagePump | None = None
 
         self._terminal_count: int = 0
@@ -604,6 +608,13 @@ class Agent(AgentBase):
             }:
                 self._replace_config_options(config_options)
                 self._option_updates += 1
+
+            case {"sessionUpdate": "session_info_update", "title": str() | None as title}:
+                self.post_message(
+                    messages.SessionTitle(
+                        single_line(title or "").strip()[:MAX_TITLE_LENGTH]
+                    )
+                )
 
             case {"sessionUpdate": "usage_update", "used": used, "size": size}:
                 match update.get("cost"):
@@ -1470,9 +1481,8 @@ class Agent(AgentBase):
 
         if self.supports_load_session:
             db = DB()
-            session_name = "New Session"
             self.session_pk = await db.session_new(
-                session_name,
+                DEFAULT_TITLE,
                 self._agent_data["name"],
                 self._agent_data["identity"],
                 self.session_id,
@@ -1491,6 +1501,7 @@ class Agent(AgentBase):
             if (session := await db.session_get(self.session_pk)) is not None:
                 if session["meta_json"]:
                     meta = json.loads(session["meta_json"])
+                    self._renamed = bool(meta.get("renamed"))
                     if session_cwd := meta.get("cwd", None):
                         cwd = session_cwd
                     if agent_data := meta.get("agent_data"):
@@ -1649,10 +1660,18 @@ class Agent(AgentBase):
             raise OptionError("The agent did not confirm the change")
 
     async def set_session_name(self, name: str) -> None:
+        self._renamed = True
         if self.session_pk is None:
             return
         db = DB()
-        await db.session_update_title(self.session_pk, name)
+        await db.session_update_title(self.session_pk, name, renamed=True)
+
+    async def set_session_title(self, title: str) -> bool:
+        if self._renamed:
+            return False
+        if self.session_pk is not None:
+            await DB().session_update_title(self.session_pk, title or DEFAULT_TITLE)
+        return True
 
     async def acp_session_cancel(self) -> bool:
         with self.request():

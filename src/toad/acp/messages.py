@@ -71,6 +71,13 @@ class ToolCall(AgentMessage):
 
 
 @dataclass
+class SessionTitle(AgentMessage):
+    """The agent has a new title for the session, which is empty for no title."""
+
+    title: str
+
+
+@dataclass
 class ToolCallUpdate(AgentMessage):
     tool_call: protocol.ToolCall
     update: protocol.ToolCallUpdate

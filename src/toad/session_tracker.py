@@ -4,6 +4,8 @@ from typing import Iterable, Literal, Sequence
 
 from textual.signal import Signal
 
+DEFAULT_TITLE = "New Session"
+
 type SessionState = Literal["notready", "busy", "asking", "idle"]
 
 
@@ -42,11 +44,11 @@ class SessionTracker:
     def session_count(self) -> int:
         return len(self.sessions)
 
-    def new_session(self) -> SessionDetails:
+    def new_session(self, title: str = DEFAULT_TITLE) -> SessionDetails:
         self._session_index += 1
         mode_name = f"session-{self._session_index}"
         session_meta = SessionDetails(
-            index=self._session_index, mode_name=mode_name, title="New Session"
+            index=self._session_index, mode_name=mode_name, title=title
         )
         self.sessions[mode_name] = session_meta
         return session_meta

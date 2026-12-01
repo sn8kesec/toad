@@ -41,7 +41,7 @@
   "ui.column": ["boolean", true],
   "ui.column-width": ["integer", 100],
   "ui.scrollbar": ["choices", "normal"],
-  "ui.throbber": ["choices", "quotes"],
+  "ui.throbber": ["choices", "status"],
   "ui.flash_duration": ["number", 3.0],
   "ui.auto_copy": ["boolean", true],
   "ui.prune_low_mark": ["integer", 1500],

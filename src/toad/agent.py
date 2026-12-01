@@ -70,6 +70,17 @@ class AgentBase(ABC):
             name: New name for the session.
         """
 
+    async def set_session_title(self, title: str) -> bool:
+        """Set the session title from the agent.
+
+        Args:
+            title: New title, which may be empty.
+
+        Returns:
+            `True` if the title was set, or `False` if the user named the session.
+        """
+        return False
+
     def get_info(self) -> Content:
         return Content("")
 

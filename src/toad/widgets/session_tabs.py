@@ -21,6 +21,9 @@ from toad.session_tracker import SessionDetails
 from toad import messages
 
 
+MAX_LABEL_WIDTH = 40
+
+
 class SessionLabel(widgets.Label):
     ALLOW_SELECT = False
 
@@ -136,12 +139,13 @@ class SessionsTabs(Widget):
                 self.scroll_to_center(current_label, animate=False)
 
     def render_session_label(self, session: SessionDetails) -> Content:
+        title = Content(session.title).truncate(MAX_LABEL_WIDTH, ellipsis=True)
         match session.state:
             case "asking":
-                return Content.assemble(("❯ ", "$text-secondary"), session.title)
+                return Content.assemble(("❯ ", "$text-secondary"), title)
             case "busy":
-                return Content(f"● {session.title}")
-        return Content(f"○ {session.title}")
+                return Content.assemble("● ", title)
+        return Content.assemble("○ ", title)
 
     def compose(self) -> ComposeResult:
         with containers.HorizontalGroup(id="title-container"):

@@ -118,12 +118,15 @@ class DB:
             return False
         return True
 
-    async def session_update_title(self, id: int, title: str) -> bool:
-        """Update the last used timestamp.
+    async def session_update_title(
+        self, id: int, title: str, renamed: bool = False
+    ) -> bool:
+        """Update the title.
 
         Args:
             id: Session ID.
             title: New title.
+            renamed: Is the title from the user? It is kept over titles of the agent.
 
         Returns:
             Boolenan that indicates success.
@@ -136,6 +139,15 @@ class DB:
                         title,
                         id,
                     ),
+                )
+                if renamed:
+                    await db.execute(
+                        """
+                        UPDATE sessions SET meta_json =
+                        json_set(coalesce(meta_json, '{}'), '$.renamed', json('true'))
+                        WHERE id = ?
+                        """,
+                        (id,),
                 )
                 await db.commit()
         except aiosqlite.Error:
