@@ -49,6 +49,7 @@ from toad.directory_watcher import DirectoryWatcher, DirectoryChanged
 from toad.history import History
 from toad.widgets.flash import Flash
 from toad.widgets.menu import Menu
+from toad.widgets.new_output import NewOutput
 from toad.widgets.note import Note
 from toad.widgets.prompt import Prompt
 from toad.widgets.question import Ask
@@ -306,13 +307,26 @@ This is a view of your conversation with the agent.
         if anchor:
             self._schedule_check_prune()
 
+    def scroll_end(self, **kwargs) -> None:
+        super().scroll_end(**kwargs)
+        # Following sets the position without calling the watch method
+        with suppress(NoMatches):
+            conversation = self.query_ancestor(Conversation)
+            conversation.call_after_refresh(conversation.check_new_output)
+
     def _check_anchor(self) -> None:
+        with suppress(NoMatches):
+            if self.query_ancestor(Conversation).cursor_offset != -1:
+                # The user is reading the block at the cursor
+                return
         super()._check_anchor()
         self._schedule_check_prune()
 
     def watch_scroll_y(self, old_value: float, new_value: float) -> None:
         super().watch_scroll_y(old_value, new_value)
         self._schedule_check_prune()
+        with suppress(NoMatches):
+            self.query_ancestor(Conversation).check_new_output()
 
 
 class Conversation(containers.Vertical):
@@ -396,6 +410,7 @@ class Conversation(containers.Vertical):
     contents = getters.query_one(Contents)
     window = getters.query_one(Window)
     cursor = getters.query_one(Cursor)
+    new_output = getters.query_one(NewOutput)
     prompt = getters.query_one(Prompt)
     app = getters.app(ToadApp)
 
@@ -458,6 +473,8 @@ class Conversation(containers.Vertical):
         self._initial_prompt = initial_prompt
 
         self._post_lock = asyncio.Lock()
+        self._pruned_tool_ids: set[str] = set()
+        """Widget ids of tool calls that were removed from the conversation."""
 
         self._open_permissions: set[Future[Answer | None]] = set()
         """Requests for permission that have no answer yet."""
@@ -592,6 +609,7 @@ class Conversation(containers.Vertical):
                     yield Cursor()
                 yield Contents(id="contents")
         yield Flash()
+        yield NewOutput()
         yield Prompt(complete_callback=self.shell_complete).data_bind(
             project_path=Conversation.project_path,
             working_directory=Conversation.working_directory,
@@ -674,16 +692,61 @@ class Conversation(containers.Vertical):
         """A terminal enabled or disabled alternate screen."""
         if event.enabled:
             event.terminal.focus()
-        else:
-            self.focus_prompt()
+        elif self.screen.focused in (None, event.terminal):
+            self._leave_terminal()
 
     @on(events.DescendantFocus, "Terminal")
     def on_terminal_focus(self, event: events.DescendantFocus) -> None:
         self.flash("Press [b]escape[/b] [i]twice[/] to exit terminal", style="success")
 
     @on(events.DescendantBlur, "Terminal")
-    def on_terminal_blur(self, event: events.DescendantFocus) -> None:
+    def on_terminal_blur(self, event: events.DescendantBlur) -> None:
+        terminal = event.widget
+        if not isinstance(terminal, Terminal):
+            return
+        # Otherwise, the user moved the focus to something else
+        if terminal.gave_up_focus or not terminal.display or not terminal.is_attached:
+            terminal.gave_up_focus = False
+            self._leave_terminal()
+
+    def _leave_terminal(self) -> None:
+        """Focus the prompt, without moving a reader."""
+        following = self._is_following_bottom
+        self.focus_prompt(reset_cursor=following, scroll_end=following)
+
+    @on(NewOutput.Clicked)
+    def on_new_output_clicked(self, event: NewOutput.Clicked) -> None:
+        event.stop()
         self.focus_prompt()
+
+    def output_added(self, blocks: int = 0) -> None:
+        """Show that there is new output, if it is out of view.
+
+        Args:
+            blocks: Number of new blocks, or 0 if a block has grown.
+        """
+        if not self._is_following_bottom:
+            self.new_output.output_added(blocks)
+            # It may be in view
+            self.call_after_refresh(self.check_new_output)
+
+    def _block_updated(self, block: Widget) -> None:
+        """Show that there is new output, if the end of a block is out of view."""
+        if block.is_attached and (
+            block.virtual_region.bottom > self.window.scroll_y + self.window.size.height
+        ):
+            self.output_added()
+
+    def check_new_output(self) -> None:
+        """Hide the count of new blocks, if the user is at the end."""
+        if self._is_following_bottom or self.window.scroll_y >= self.window.max_scroll_y:
+            with suppress(NoMatches):
+                self.new_output.clear()
+
+    def watch_cursor_offset(self, cursor_offset: int) -> None:
+        if cursor_offset == -1:
+            # Follow again, if leaving the block cursor leaves the user at the end
+            self.call_after_refresh(self.window._check_anchor)
 
     @on(messages.Flash)
     def on_flash(self, event: messages.Flash) -> None:
@@ -755,6 +818,7 @@ class Conversation(containers.Vertical):
                 await self.post(agent_response, new_block=False)
             else:
                 await self._agent_response.append_fragment(fragment)
+                self.output_added()
             return self._agent_response
 
     async def post_agent_thought(self, thought_fragment: str) -> AgentThought | None:
@@ -768,6 +832,8 @@ class Conversation(containers.Vertical):
                     await self.post(self._agent_thought, new_block=False)
             else:
                 await self._agent_thought.append_fragment(thought_fragment)
+                if self._agent_thought is not None and self._agent_thought.display:
+                    self.output_added()
             return self._agent_thought
 
     @property
@@ -1132,21 +1198,34 @@ class Conversation(containers.Vertical):
         from toad.widgets.tool_call import ToolCall
 
         tool_call = message.tool_call
+        tool_id = message.tool_id
+
+        if tool_id in self._pruned_tool_ids and isinstance(
+            message, acp_messages.ToolCallUpdate
+        ):
+            # A late update does not bring back a call that was removed
+            return
 
         if tool_call.get("status", None) in (None, "completed"):
             self._agent_thought = None
             self._agent_response = None
 
-        tool_id = message.tool_id
         try:
             existing_tool_call: ToolCall | None = self.contents.get_child_by_id(
                 tool_id, ToolCall
             )
         except NoMatches:
+            self._pruned_tool_ids.discard(tool_id)
             await self.post(ToolCall(tool_call, id=message.tool_id), new_block=True)
         else:
             if existing_tool_call is not None:
+                previous = existing_tool_call.tool_call or {}
+                changed = previous.get("content") != tool_call.get("content")
                 await existing_tool_call.update_tool_call(tool_call)
+                if existing_tool_call.expanded and changed:
+                    self.call_after_refresh(
+                        self._block_updated, existing_tool_call
+                    )
 
     @on(acp_messages.AvailableCommandsUpdate)
     @guarded
@@ -1793,6 +1872,8 @@ class Conversation(containers.Vertical):
         await self.contents.mount(widget)
 
         widget.loading = loading
+        if not loading and widget.display:
+            self.output_added(1)
         self._require_check_prune = True
         self.call_after_refresh(self.check_prune)
         return widget
@@ -1910,7 +1991,11 @@ class Conversation(containers.Vertical):
         scroll_y = self.window.scroll_y
         contents.refresh(layout=True)
 
+        for child in prune_children:
+            if isinstance(child, ToolCall) and child.id is not None:
+                self._pruned_tool_ids.add(child.id)
         await contents.remove_children(prune_children)
+        self.call_after_refresh(self.check_new_output)
 
         if cursor_block is not None and cursor_block not in prune_children:
             try:
@@ -2117,7 +2202,7 @@ class Conversation(containers.Vertical):
             self.cursor_offset = -1
             self.cursor.visible = False
         if scroll_end:
-            self.window.scroll_end()
+            self.window.scroll_end(animate=False)
         if reset_cursor or scroll_end:
             self.call_after_refresh(self.check_prune)
         self.prompt.focus()
@@ -2226,6 +2311,7 @@ class Conversation(containers.Vertical):
             self.window.focus()
             self.cursor.visible = True
             self.cursor.follow(cursor_block)
+            self.window.release_anchor()
             self.call_after_refresh(
                 self.window.scroll_to_center, cursor_block, immediate=True
             )
@@ -2233,7 +2319,7 @@ class Conversation(containers.Vertical):
             self.cursor.visible = False
             if not self.window.is_anchored:
                 self.window.anchor()
-            self.window.scroll_end(duration=2 / 10)
+            self.window.scroll_end(animate=False)
             self.cursor.follow(None)
             self.prompt.focus()
             self.call_after_refresh(self.check_prune)

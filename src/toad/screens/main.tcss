@@ -172,11 +172,10 @@ Conversation {
             padding: 0;
             margin: 0;
         }
-        max-height: 9;
-        overflow-y: auto;
-        scrollbar-visibility: hidden;
+        overflow-y: hidden;
 
         &.-maximized {
+            overflow-y: auto;
             max-height: 100h;
             margin: 1 2;
             scrollbar-visibility: visible;

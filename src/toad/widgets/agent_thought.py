@@ -13,7 +13,7 @@ class AgentThought(Markdown, can_focus=True):
     HELP = """
 ## Agent thoughts
 
-- **cursor keys** Scroll text
+- **cursor keys** Scroll
 """
 
     BINDINGS: ClassVar[list[BindingType]] = [
@@ -36,9 +36,6 @@ class AgentThought(Markdown, can_focus=True):
     def watch_loading(self, loading: bool) -> None:
         self.set_class(loading, "-loading")
 
-    def on_mount(self) -> None:
-        self.scroll_end()
-
     @property
     def stream(self) -> MarkdownStream:
         if self._stream is None:
@@ -48,4 +45,9 @@ class AgentThought(Markdown, can_focus=True):
     async def append_fragment(self, fragment: str) -> None:
         self.loading = False
         await self.stream.write(fragment)
-        self.scroll_end()
+        # Only a maximized thought scrolls. An anchor is not set again, so the
+        # user may scroll up.
+        if not self.is_maximized:
+            self.anchor(False)
+        elif not self.is_anchored:
+            self.anchor()
