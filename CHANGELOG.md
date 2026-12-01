@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Style tweak for compact prompt
 - Fix for overly wide question text
 - Show the agent's model and effort, and change any option of the agent with ctrl+o
-- Ctrl+C stops a shell command that has printed nothing, and not one that has already stopped
+- Ctrl+C stops a shell command that has printed nothing
 - The approval card for an edit shows the files again, and does not cover the prompt
 - A completed tool call whose output is text is no longer shown as pending
 - A project directory that is removed no longer types paths into the prompt

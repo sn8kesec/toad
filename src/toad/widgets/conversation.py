@@ -1272,12 +1272,10 @@ class Conversation(containers.Vertical):
             # Text is selected in the conversation, so the key copies it
             raise SkipAction()
         terminal = self._terminal
-        has_terminal = terminal is not None and not terminal.is_finalized
-        if self._shell is not None:
-            interruptible = await self._shell.is_interruptible(has_terminal)
-        else:
-            interruptible = has_terminal
-        if interruptible:
+        # A command that has printed nothing has no terminal on display
+        if (terminal is not None and not terminal.is_finalized) or (
+            self._shell is not None and self._shell.is_foreground_busy
+        ):
             await self.shell.interrupt()
             self.flash("Command interrupted", style="success")
         elif self.agent is not None and self.turn == "agent":

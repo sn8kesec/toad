@@ -20,6 +20,7 @@ from test_ui_contract import project  # noqa: F401
 from test_ui_prompt_keys import with_agent
 from ui_support import make_app, wait_for
 
+# Before the fixture for all tests replaces them
 _REAL_CREATE_SUBPROCESS_SHELL = asyncio.create_subprocess_shell
 _REAL_SHELL_START = Shell.start
 
@@ -134,97 +135,64 @@ def test_a_removed_project_types_nothing(project):
 SHELLS = [
     path for path in ("/bin/sh", "/bin/bash", "/bin/zsh") if Path(path).exists()
 ]
-# Shells that edit the line themselves, which shows that they wait for one
-LINE_EDITORS = [path for path in SHELLS if path != "/bin/sh"]
 
 
-async def with_shell(pilot, project, command: str):
-    """A conversation with a real shell."""
-    conversation = pilot.app.screen.conversation
-    shell = Shell(conversation, str(project), shell=command, start="PS1=")
-    conversation._shell = shell
-    _REAL_SHELL_START(shell)
-    await shell.send("touch started", 80, 24)
-    await wait_for(pilot, (project / "started").exists)
-    return conversation, shell
-
-
-async def close_shell(pilot, shell: Shell) -> None:
-    if shell._process is not None and shell._process.returncode is None:
-        # The shell hangs up its jobs
-        os.kill(shell._process.pid, signal.SIGHUP)
-        await pilot.pause(0.3)
-        if shell._process.returncode is None:
-            shell._process.kill()
-    if shell._task is not None:
-        await asyncio.wait({shell._task}, timeout=5)
-
-
-async def wait_for_interruptible(
-    pilot, shell: Shell, expected: bool, has_terminal: bool = False
-) -> None:
-    for _ in range(100):
-        if await shell.is_interruptible(has_terminal) is expected:
-            return
-        await pilot.pause(0.1)
-    raise AssertionError(f"interruptible is not {expected}")
-
-
-# The setting may be more than the name of a shell, so `sh` is a parent of the shell
-@pytest.mark.parametrize("command", [*SHELLS, *(f"{path}; true" for path in SHELLS)])
+@pytest.mark.parametrize("command", SHELLS)
 def test_command_in_the_foreground(project, monkeypatch, command):
     monkeypatch.setattr(
         asyncio, "create_subprocess_shell", _REAL_CREATE_SUBPROCESS_SHELL
     )
+    # No startup files of the developer
+    monkeypatch.setenv("HOME", str(project))
+    monkeypatch.setenv("ZDOTDIR", str(project))
 
     async def steps(pilot) -> None:
-        conversation, shell = await with_shell(pilot, project, command)
+        conversation = pilot.app.screen.conversation
+        shell = Shell(conversation, str(project), shell=command, start="PS1=")
+        conversation._shell = shell
+        _REAL_SHELL_START(shell)
+
+        async def run(text: str, file: str) -> None:
+            await shell.send(text, 80, 24)
+            await wait_for(pilot, lambda: (project / file).exists())
+
         try:
-            await wait_for_interruptible(pilot, shell, False)
-            # Twice, as the first may leave a terminal on display
-            for _ in range(2):
-                await shell.send("sleep 60", 80, 24)
+            await run("touch started", "started")
+            await wait_for(pilot, lambda: not shell.is_foreground_busy)
+            # Twice, as a command is not taken for the one that was interrupted
+            for name in ("one", "two"):
+                await run(f"trap - INT; (touch {name}; exec sleep 60)", name)
+                await wait_for(pilot, lambda: shell.is_foreground_busy)
                 await pilot.pause(0.3)
-                await wait_for_interruptible(pilot, shell, True)
-                await pilot.press("ctrl+c")
-                await wait_for_interruptible(pilot, shell, False)
-            await shell.send("sleep 60 & echo $! > job.pid", 80, 24)
-            await wait_for(pilot, lambda: (project / "job.pid").exists())
-            await wait_for_interruptible(pilot, shell, False)
+                # The key itself would also find the terminal of the first
+                assert shell.is_foreground_busy
+                await conversation.action_interrupt()
+                await wait_for(pilot, lambda: shell._foreground_group is None)
+            # One that goes on gets the key once, and then the key is for others
+            await run("(trap '' INT; touch three; exec sleep 60)", "three")
+            await wait_for(pilot, lambda: shell.is_foreground_busy)
+            await conversation.action_interrupt()
+            await pilot.pause(0.3)
+            assert shell._foreground_group is not None
+            assert not shell.is_foreground_busy
+            os.killpg(shell._foreground_group, signal.SIGKILL)
+            await wait_for(pilot, lambda: shell._foreground_group is None)
+            # A job in the background is not a command to interrupt
+            await run("sleep 60 & echo $! > job.pid", "job.pid")
+            await wait_for(pilot, lambda: shell._foreground_group is None)
+            await pilot.pause(0.3)
+            assert not shell.is_foreground_busy
             os.kill(int((project / "job.pid").read_text()), signal.SIGKILL)
         finally:
-            await close_shell(pilot, shell)
-
-    drive(make_app(project, mode=None), steps)
-
-
-@pytest.mark.parametrize("command", LINE_EDITORS)
-def test_the_terminal_of_a_command_that_was_interrupted(project, monkeypatch, command):
-    monkeypatch.setattr(
-        asyncio, "create_subprocess_shell", _REAL_CREATE_SUBPROCESS_SHELL
-    )
-
-    async def steps(pilot) -> None:
-        conversation, shell = await with_shell(pilot, project, command)
-        notices: list[str] = []
-        pilot.app.notify = lambda message, **kwargs: notices.append(message)
-        try:
-            # One command of its own, and one with output
-            running = project / "running"
-            for text in ("while :; do :; done", "echo out; sleep 60"):
-                await wait_for_interruptible(pilot, shell, False, has_terminal=True)
-                running.unlink(missing_ok=True)
-                await shell.send(f"touch running; {text}", 80, 24)
-                await wait_for(pilot, running.exists)
+            if shell._process is not None and shell._process.returncode is None:
+                # The shell hangs up its jobs
+                os.kill(shell._process.pid, signal.SIGHUP)
                 await pilot.pause(0.3)
-                await wait_for_interruptible(pilot, shell, True, has_terminal=True)
-                await shell.interrupt()
-            await wait_for_interruptible(pilot, shell, False, has_terminal=True)
-            # The command has stopped, so the key is for the app
-            await pilot.press("ctrl+c")
-            await wait_for(pilot, lambda: any("quit" in text for text in notices))
-        finally:
-            await close_shell(pilot, shell)
+                if shell._process.returncode is None:
+                    shell._process.kill()
+            if shell._task is not None:
+                await asyncio.wait({shell._task}, timeout=5)
+        assert not shell.is_foreground_busy
 
     drive(make_app(project, mode=None), steps)
 
@@ -233,12 +201,9 @@ class QuietShell:
     is_finished = False
     terminal = None
 
-    def __init__(self, interruptible: bool) -> None:
-        self.interruptible = interruptible
+    def __init__(self, busy: bool) -> None:
+        self.is_foreground_busy = busy
         self.interrupts = 0
-
-    async def is_interruptible(self, has_terminal: bool) -> bool:
-        return self.interruptible
 
     async def interrupt(self) -> None:
         self.interrupts += 1
@@ -247,17 +212,15 @@ class QuietShell:
         pass
 
 
-@pytest.mark.parametrize("interruptible", [True, False])
-def test_ctrl_c_stops_a_command_before_the_turn(project, interruptible):
+@pytest.mark.parametrize("busy", [True, False])
+def test_ctrl_c_stops_a_command_before_the_turn(project, busy):
     async def steps(pilot) -> None:
         conversation, agent = await with_agent(pilot)
-        conversation._shell = shell = QuietShell(interruptible)
+        conversation._shell = shell = QuietShell(busy)
         conversation.turn = "agent"
         await pilot.press("ctrl+c")
         await wait_for(pilot, lambda: agent.cancels + shell.interrupts == 1)
         await pilot.pause(0.3)
-        assert (shell.interrupts, agent.cancels) == (
-            (1, 0) if interruptible else (0, 1)
-        )
+        assert (shell.interrupts, agent.cancels) == ((1, 0) if busy else (0, 1))
 
     drive(make_app(project, mode=None), steps)

@@ -83,6 +83,8 @@ class Shell:
 
         self._pid: int | None = None
         """Shell process id"""
+        self._interrupted_group: int | None = None
+        """Process group of the last command that was interrupted"""
 
     @property
     def is_finished(self) -> bool:
@@ -117,38 +119,28 @@ class Shell:
         """
         return await asyncio.to_thread(self._is_busy)
 
-    def _is_interruptible(self, has_terminal: bool) -> bool:
-        """Is there a command to interrupt?
-
-        Called from a thread by `is_interruptible`.
-        """
-        if self.master is None or self._pid is None:
-            return has_terminal
-        import psutil
-
+    @property
+    def _foreground_group(self) -> int | None:
+        """Process group of a command in the foreground, if the shell made one."""
+        master, pid = self.master, self._pid
+        if master is None or pid is None:
+            return None
         try:
-            shell = psutil.Process(self._pid)
-            if shell.cmdline()[:2] == ["/bin/sh", "-c"]:
-                # The setting is more than a name, so this shell runs the shell
-                shell = shell.children()[0]
-            foreground = os.tcgetpgrp(self.master)
-            if foreground > 0 and foreground != os.getpgid(shell.pid):
-                return True
-            # A shell that reads a line edits it itself, and not the terminal.
-            # If not, it may run a command of its own.
-            is_canonical = bool(termios.tcgetattr(self.master)[3] & termios.ICANON)
-            return has_terminal and is_canonical
-        except (psutil.Error, OSError, IndexError, termios.error):
-            return has_terminal
+            group = os.tcgetpgrp(master)
+            return group if group > 0 and group != os.getpgid(pid) else None
+        except OSError:
+            return None
 
-    async def is_interruptible(self, has_terminal: bool) -> bool:
-        """Is there a command to interrupt? A job in the background does not count.
+    @property
+    def is_foreground_busy(self) -> bool:
+        """Is there a command in the foreground that was not interrupted yet?
 
-        Args:
-            has_terminal: Is a terminal on display? A command that prints nothing
-                has none, and one may stay when its command was interrupted.
+        A command that the shell runs itself, such as `read`, is not found, nor is a
+        command of a shell with no job control. If the setting starts the shell from
+        another program, the shell looks like a command until it is interrupted.
         """
-        return await asyncio.to_thread(self._is_interruptible, has_terminal)
+        group = self._foreground_group
+        return group is not None and group != self._interrupted_group
 
     async def wait_for_ready(self) -> None:
         await self._ready_event.wait()
@@ -199,6 +191,7 @@ class Shell:
 
     async def interrupt(self) -> None:
         """Interrupt the running command."""
+        self._interrupted_group = self._foreground_group
         await self.write(b"\x03")
 
     def update_size(self, width: int, height: int) -> None:
