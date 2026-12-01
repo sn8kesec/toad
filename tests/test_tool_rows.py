@@ -50,7 +50,13 @@ def test_relative_title_in_the_root():
         ("a\n" + "\n" * 300, "b\n" + "\n" * 300, (1, 1)),
         ("a\n" * 2000, "", (0, 2000)),
         # It would take long
-        ("a\n" * 2000, "b\n" * 2000, None),
+        ("x\n" + "a\n" * 2000 + "x\n", "y\n" + "a\n" * 2000 + "y\n", None),
+        # Not this, as the lines are not repeated
+        (
+            "x\n" + "".join(f"{n}\n" for n in range(2000)) + "x\n",
+            "y\n" + "".join(f"{n}\n" for n in range(2000)) + "y\n",
+            (2, 2),
+        ),
     ],
 )
 def test_diff_counts(old, new, expected):

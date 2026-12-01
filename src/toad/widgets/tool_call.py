@@ -351,7 +351,8 @@ class ToolCall(containers.VerticalGroup):
         return False
 
     def _tick(self) -> None:
-        self._update_header(layout=False)
+        # A title that wraps may need another line
+        self._update_header(layout=self.has_class("-full-title"))
 
     def _update_header(self, layout: bool = True) -> None:
         with suppress(NoMatches):

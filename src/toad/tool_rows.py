@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import difflib
 import re
+from collections import Counter
 from pathlib import Path
 
 from rich.text import Text
@@ -11,7 +12,7 @@ from rich.text import Text
 from toad.single_line import single_line
 
 TAIL_LINES = 3
-MAX_DIFF_COMPARISONS = 500_000
+MAX_DIFF_REPEATS = 20_000
 MAX_TAIL_CHARACTERS = 8192
 
 
@@ -46,7 +47,10 @@ def diff_counts(old_text: str, new_text: str) -> tuple[int, int] | None:
     while old_lines and new_lines and old_lines[-1] == new_lines[-1]:
         old_lines.pop()
         new_lines.pop()
-    if len(old_lines) * len(new_lines) > MAX_DIFF_COMPARISONS:
+    # Lines that are repeated in both files are slow to match
+    new_counts = Counter(new_lines)
+    matches = sum(new_counts[line] for line in old_lines)
+    if matches - len(old_lines) > MAX_DIFF_REPEATS:
         return None
     added = removed = 0
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(
