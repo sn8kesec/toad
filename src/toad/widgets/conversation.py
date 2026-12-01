@@ -692,7 +692,7 @@ class Conversation(containers.Vertical):
         """A terminal enabled or disabled alternate screen."""
         if event.enabled:
             event.terminal.focus()
-        else:
+        elif self.screen.focused in (None, event.terminal):
             self._leave_terminal()
 
     @on(events.DescendantFocus, "Terminal")
@@ -700,8 +700,14 @@ class Conversation(containers.Vertical):
         self.flash("Press [b]escape[/b] [i]twice[/] to exit terminal", style="success")
 
     @on(events.DescendantBlur, "Terminal")
-    def on_terminal_blur(self, event: events.DescendantFocus) -> None:
-        self._leave_terminal()
+    def on_terminal_blur(self, event: events.DescendantBlur) -> None:
+        terminal = event.widget
+        if not isinstance(terminal, Terminal):
+            return
+        # Otherwise, the user moved the focus to something else
+        if terminal.gave_up_focus or not terminal.display or not terminal.is_attached:
+            terminal.gave_up_focus = False
+            self._leave_terminal()
 
     def _leave_terminal(self) -> None:
         """Focus the prompt, without moving a reader."""
@@ -723,6 +729,13 @@ class Conversation(containers.Vertical):
             self.new_output.output_added(blocks)
             # It may be in view
             self.call_after_refresh(self.check_new_output)
+
+    def _block_updated(self, block: Widget) -> None:
+        """Show that there is new output, if the end of a block is out of view."""
+        if block.is_attached and (
+            block.virtual_region.bottom > self.window.scroll_y + self.window.size.height
+        ):
+            self.output_added()
 
     def check_new_output(self) -> None:
         """Hide the count of new blocks, if the user is at the end."""
@@ -1185,27 +1198,32 @@ class Conversation(containers.Vertical):
         from toad.widgets.tool_call import ToolCall
 
         tool_call = message.tool_call
+        tool_id = message.tool_id
+
+        if tool_id in self._pruned_tool_ids and isinstance(
+            message, acp_messages.ToolCallUpdate
+        ):
+            # A late update does not bring back a call that was removed
+            return
 
         if tool_call.get("status", None) in (None, "completed"):
             self._agent_thought = None
             self._agent_response = None
 
-        tool_id = message.tool_id
         try:
             existing_tool_call: ToolCall | None = self.contents.get_child_by_id(
                 tool_id, ToolCall
             )
         except NoMatches:
-            if tool_id in self._pruned_tool_ids and isinstance(
-                message, acp_messages.ToolCallUpdate
-            ):
-                # A late update does not bring back a call that was removed
-                return
             self._pruned_tool_ids.discard(tool_id)
             await self.post(ToolCall(tool_call, id=message.tool_id), new_block=True)
         else:
             if existing_tool_call is not None:
                 await existing_tool_call.update_tool_call(tool_call)
+                if existing_tool_call.expanded and tool_call.get("content"):
+                    self.call_after_refresh(
+                        self._block_updated, existing_tool_call
+                    )
 
     @on(acp_messages.AvailableCommandsUpdate)
     @guarded

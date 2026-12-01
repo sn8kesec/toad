@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 
 from time import monotonic
-from typing import Awaitable, Callable, Iterable
+from typing import Awaitable, Callable, Iterable, Self
 
 from textual.cache import LRUCache
 
@@ -109,6 +109,8 @@ Tap escape *twice* to exit.
         self._escaping = False
         self._escape_reset_timer: Timer | None = None
         self._finalized: bool = False
+        self.gave_up_focus = False
+        """Did the terminal lose the focus because it called `blur`?"""
         self.current_directory: str | None = None
         self._alternate_screen: bool = False
         self._terminal_render_cache: LRUCache[tuple, Strip] = LRUCache(1024)
@@ -337,6 +339,11 @@ Tap escape *twice* to exit.
 
     def on_focus(self) -> None:
         self.border_subtitle = "Tap [b]esc[/b] [i]twice[/i] to exit"
+
+    def blur(self) -> Self:
+        """Give up the focus, which moves to the next widget."""
+        self.gave_up_focus = self.is_attached and self.screen.focused is self
+        return super().blur()
 
     def on_blur(self) -> None:
         self.border_subtitle = "Click to focus"

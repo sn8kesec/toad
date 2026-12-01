@@ -740,6 +740,24 @@ def test_clear_keeps_the_block_being_read_in_place(project):
     drive(make_app(project, mode=None), steps, (80, 24))
 
 
+def test_keys_on_a_thought_scroll_the_conversation(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        window = conversation.window
+        await fill(pilot, conversation)
+        thought = await conversation.post(AgentThought("Checking"))
+        await wait_for(pilot, lambda: window.scroll_y == window.max_scroll_y)
+        thought.focus(scroll_visible=False)
+        await wait_for(pilot, lambda: thought.has_focus)
+        end = window.max_scroll_y
+        await pilot.press("pageup")
+        await wait_for(pilot, lambda: window.scroll_y < end)
+        await pilot.press("home")
+        await wait_for(pilot, lambda: window.scroll_y == 0)
+
+    drive(make_app(project, mode=None), steps)
+
+
 async def fill(pilot, conversation, count: int = 60) -> AgentResponse:
     """Post a block taller than the window."""
     response = await conversation.post(
@@ -873,6 +891,135 @@ def test_block_cursor_cleared_at_the_end_follows_again(project):
         assert window._anchor_released
         conversation.cursor_offset = -1
         await wait_for(pilot, lambda: not window._anchor_released)
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_an_expanded_tool_call_out_of_view_is_new_output(project):
+    def data(lines: int, status: str = "in_progress") -> dict:
+        text = "\n".join(f"output {no}" for no in range(lines))
+        content = [{"type": "content", "content": {"type": "text", "text": text}}]
+        return {
+            "toolCallId": "call",
+            "title": "Run",
+            "status": status,
+            "content": content,
+        }
+
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        window, new_output = conversation.window, conversation.new_output
+        pilot.app.settings.set("tools.expand", "always")
+        await fill(pilot, conversation)
+        conversation.post_message(acp_messages.ToolCall(data(1)))
+        await pilot.pause(0.3)
+        await scroll_up(pilot, window)
+        assert not new_output.display
+        update = data(20)
+        conversation.post_message(acp_messages.ToolCallUpdate(update, update))
+        await wait_for(pilot, lambda: new_output.display)
+        assert new_output.count == 0
+        conversation.focus_prompt()
+        await wait_for(pilot, lambda: not new_output.display)
+        # A call above the reader is not below it
+        await fill(pilot, conversation, 100)
+        await scroll_up(pilot, window)
+        update = data(3, "completed")
+        conversation.post_message(acp_messages.ToolCallUpdate(update, update))
+        await pilot.pause(0.5)
+        assert not new_output.display
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_late_update_does_not_split_the_response(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        data = {"toolCallId": "call", "title": "Edit", "status": "completed"}
+        conversation.post_message(acp_messages.ToolCall(data))
+        await wait_for(pilot, lambda: len(conversation.contents.children) == 1)
+        assert await conversation.slash_command("/toad:clear")
+        await wait_for(pilot, lambda: not conversation.contents.children)
+        response = await conversation.post_agent_response("one ")
+        conversation.post_message(acp_messages.ToolCallUpdate(data, data))
+        await pilot.pause(0.3)
+        assert await conversation.post_agent_response("two") is response
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_moving_from_a_terminal_to_a_block_keeps_the_focus(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        await fill(pilot, conversation)
+        block = await conversation.post(Note("note"))
+        terminal = await conversation.new_terminal()
+        terminal.display = True
+        terminal.focus()
+        await wait_for(pilot, lambda: terminal.has_focus)
+        conversation.action_cursor_up()
+        conversation.action_cursor_up()
+        await wait_for(pilot, lambda: conversation.window.has_focus)
+        await pilot.pause(0.3)
+        assert conversation.window.has_focus
+        assert conversation.cursor_block is block
+        # With no block cursor the prompt gets the focus
+        conversation.focus_prompt()
+        terminal.focus()
+        await wait_for(pilot, lambda: terminal.has_focus)
+        await pilot.press("escape", "escape")
+        await wait_for(pilot, lambda: conversation.prompt.prompt_text_area.has_focus)
+        # Another widget keeps the focus the user gave it
+        thought = await conversation.post(AgentThought("Checking"))
+        terminal.focus()
+        await wait_for(pilot, lambda: terminal.has_focus)
+        thought.focus()
+        await pilot.pause(0.3)
+        assert thought.has_focus
+        # The end of a command that does not have the focus leaves it alone
+        terminal.finalize()
+        await pilot.pause(0.3)
+        assert thought.has_focus
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_the_prompt_gets_the_focus_when_a_command_ends(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        await fill(pilot, conversation)
+        for end in ("finalize", "hide", "remove"):
+            terminal = await conversation.new_terminal()
+            terminal.display = True
+            terminal.focus()
+            await wait_for(pilot, lambda: terminal.has_focus)
+            if end == "finalize":
+                terminal.finalize()
+            elif end == "hide":
+                terminal.display = False
+            else:
+                await terminal.remove()
+            await wait_for(
+                pilot, lambda: conversation.prompt.prompt_text_area.has_focus
+            )
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_a_terminal_in_the_background_does_not_take_the_focus(project):
+    from toad.widgets.terminal import Terminal
+
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        await fill(pilot, conversation)
+        terminal = await conversation.new_terminal()
+        await pilot.press("alt+up")
+        await wait_for(pilot, lambda: conversation.window.has_focus)
+        conversation.on_terminal_alternate_screen_(
+            Terminal.AlternateScreenChanged(terminal, enabled=False)
+        )
+        await pilot.pause(0.3)
+        assert conversation.window.has_focus
 
     drive(make_app(project, mode=None), steps)
 
