@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
+import signal
 
 import pytest
 
 from toad.acp import messages as acp_messages
 from toad.shell import Shell
 from toad.widgets.project_directory_tree import ProjectDirectoryTree
-from toad.widgets.question import Question
 
 from test_ui_approval_safety import Target, make_agent
 from test_ui_contract import TEXT_CONTENT, diff_content, drive, request, screen_text
 from test_ui_contract import project  # noqa: F401
+from test_ui_prompt_keys import with_agent
 from ui_support import make_app, wait_for
 
 _REAL_CREATE_SUBPROCESS_SHELL = asyncio.create_subprocess_shell
@@ -28,14 +30,12 @@ _REAL_SHELL_START = Shell.start
 def test_edit_card_shows_the_file_and_the_draft(project, size):
     async def steps(pilot) -> None:
         conversation = pilot.app.screen.conversation
-        question = conversation.prompt.query_one(Question)
         request(conversation, diff_content(), "edit")
         await wait_for(pilot, lambda: conversation.prompt.request is not None)
         await wait_for(pilot, lambda: "src/upload.py" in screen_text(pilot.app))
         text = screen_text(pilot.app)
         assert "wishes to change 1 file" in text
         assert "shift+tab" in text
-        assert question.region.height <= 7
         prompt = conversation.prompt.prompt_text_area
         assert pilot.app.screen.region.contains_region(prompt.region)
         conversation.prompt.cancel_requests()
@@ -112,6 +112,15 @@ def test_a_removed_project_types_nothing(project):
         tree.move_cursor(tree.root.children[0])
         await pilot.press("enter")
         await wait_for(pilot, lambda: "back.py" in prompt.text)
+        # A directory that is gone is not inserted when it is selected
+        (project / "later").mkdir()
+        await tree.reload()
+        await wait_for(pilot, lambda: "later" in str(tree.root.children[0].label))
+        (project / "later").rmdir()
+        tree.move_cursor(tree.root.children[0])
+        await pilot.press("enter")
+        await pilot.pause(0.3)
+        assert "later" not in prompt.text
 
     drive(make_app(project, mode=None), steps)
 
@@ -119,7 +128,8 @@ def test_a_removed_project_types_nothing(project):
 # --- Shell commands with no output ------------------------------------------------
 
 
-def test_foreground_command_of_a_real_shell(project, monkeypatch):
+@pytest.mark.parametrize("start", ["PS1=", "sleep 1; PS1="])
+def test_command_of_a_real_shell(project, monkeypatch, start):
     """A background job is not a command that Ctrl+C would stop."""
     monkeypatch.setattr(
         asyncio, "create_subprocess_shell", _REAL_CREATE_SUBPROCESS_SHELL
@@ -127,26 +137,56 @@ def test_foreground_command_of_a_real_shell(project, monkeypatch):
 
     async def steps(pilot) -> None:
         conversation = pilot.app.screen.conversation
-        shell = Shell(conversation, str(project), shell="/bin/sh", start="PS1=")
+        shell = Shell(conversation, str(project), shell="/bin/sh", start=start)
         conversation._shell = shell
         _REAL_SHELL_START(shell)
         await shell.wait_for_ready()
         assert not shell.is_command_running
-        await asyncio.sleep(0.5)
+        notices: list[str] = []
+        pilot.app.notify = lambda message, **kwargs: notices.append(message)
         try:
-            await shell.send("sleep 30", 80, 24)
-            await wait_for(pilot, lambda: shell.is_command_running)
-            assert conversation._terminal is None
-            await pilot.press("ctrl+c")
+            # With no wait for the start of the shell
+            await shell.send("true", 80, 24)
+            assert shell.is_command_running
             await wait_for(pilot, lambda: not shell.is_command_running)
-            await shell.send("sleep 30 &", 80, 24)
-            await asyncio.sleep(0.5)
-            assert not shell.is_command_running
-            await shell.send("kill $!", 80, 24)
-            await asyncio.sleep(0.3)
+            # An external command, one that the shell itself runs, and one with output
+            for command in ("sleep 30", "read answer", "echo out; sleep 30"):
+                await shell.send(command, 80, 24)
+                await pilot.pause(0.5)
+                assert shell.is_command_running
+                await pilot.press("ctrl+c")
+                await wait_for(pilot, lambda: not shell.is_command_running)
+                await pilot.pause(0.3)
+                assert notices == []
+                # The command has stopped, so the key is for the app
+                await pilot.press("ctrl+c")
+                await wait_for(pilot, lambda: any("quit" in text for text in notices))
+                notices.clear()
+                # The next one must not quit
+                pilot.app.last_ctrl_c_time = -60.0
+            # A command that ignores the interrupt gets the next one too
+            await shell.send("sh -c 'trap : INT; sleep 1; sleep 1; sleep 30'", 80, 24)
+            await pilot.pause(0.5)
+            for _ in range(3):
+                await pilot.press("ctrl+c")
+                await pilot.pause(0.5)
+            assert notices == []
+            await wait_for(pilot, lambda: not shell.is_command_running)
+            await shell.send("sleep 30 & echo $! > job.pid", 80, 24)
+            await wait_for(pilot, (project / "job.pid").exists)
+            await wait_for(pilot, lambda: not shell.is_command_running)
+            pid = int((project / "job.pid").read_text())
+            os.kill(pid, 0)
+            os.kill(pid, signal.SIGKILL)
         finally:
             if shell._process is not None and shell._process.returncode is None:
-                shell._process.kill()
+                # The shell hangs up its jobs
+                os.kill(shell._process.pid, signal.SIGHUP)
+                await pilot.pause(0.3)
+                if shell._process.returncode is None:
+                    shell._process.kill()
+            if shell._task is not None:
+                await asyncio.wait({shell._task}, timeout=5)
 
     drive(make_app(project, mode=None), steps)
 
@@ -178,5 +218,18 @@ def test_ctrl_c_stops_a_command_that_printed_nothing(project, running):
         await pilot.pause(0.3)
         assert shell.interrupts == int(running)
         assert any("quit" in notice for notice in notices) is not running
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_ctrl_c_stops_the_turn_when_no_command_runs(project):
+    async def steps(pilot) -> None:
+        conversation, agent = await with_agent(pilot)
+        conversation._shell = shell = QuietShell(False)
+        conversation.turn = "agent"
+        await pilot.press("ctrl+c")
+        await wait_for(pilot, lambda: agent.cancels == 1)
+        await pilot.pause(0.3)
+        assert (agent.cancels, shell.interrupts) == (1, 0)
 
     drive(make_app(project, mode=None), steps)

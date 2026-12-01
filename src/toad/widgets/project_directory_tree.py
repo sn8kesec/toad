@@ -88,6 +88,10 @@ This shows the files in your project directory.
             event.prevent_default()
             event.stop()
 
+    async def _on_tree_node_selected(self, event: Tree.NodeSelected[DirEntry]) -> None:
+        if event.node.allow_expand:
+            await self._on_tree_node_expanded(event)  # type: ignore[arg-type]
+
     def filter_paths(self, paths: Iterable[Path]) -> Iterable[Path]:
         """Filter the paths before adding them to the tree.
 

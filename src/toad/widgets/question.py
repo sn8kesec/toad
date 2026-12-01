@@ -275,7 +275,7 @@ class Question(containers.VerticalGroup, can_focus=True):
                 yield self._get_content()
 
         with containers.VerticalGroup(id="option-container") as option_container:
-            # An empty split covers the contents
+            # It is split from the contents, and an empty split covers them
             option_container.display = bool(self.options)
             kinds: set[str] = set()
             for index, answer in enumerate(self.options):

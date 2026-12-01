@@ -83,8 +83,12 @@ class Shell:
 
         self._pid: int | None = None
         """Shell process id"""
+        self._command_sent = False
+        """Was a command sent that has not reported its end?"""
+        self._interrupted = False
+        """Was that command interrupted? It may not report its end."""
         self._idle_group: int | None = None
-        """Foreground process group when the shell is waiting for a command"""
+        """Foreground process group at the end of a command"""
 
     @property
     def is_finished(self) -> bool:
@@ -123,15 +127,21 @@ class Shell:
         if self.master is None:
             return None
         try:
-            return os.tcgetpgrp(self.master)
+            group = os.tcgetpgrp(self.master)
         except OSError:
             return None
+        return group if group > 0 else None
 
     @property
     def is_command_running(self) -> bool:
-        """Is a command running in the foreground? A background job does not count."""
+        """Is there a command to interrupt? A background job does not count."""
+        if not self._command_sent or not self._interrupted:
+            return self._command_sent
+        # It may have ignored the interrupt
         group = self._get_foreground_group()
-        return None not in (group, self._idle_group) and group != self._idle_group
+        if group is None or self._idle_group is None:
+            return False
+        return group != self._idle_group
 
     async def wait_for_ready(self) -> None:
         await self._ready_event.wait()
@@ -151,7 +161,8 @@ class Shell:
         except OSError:
             pass
 
-        self._idle_group = self._get_foreground_group()
+        self._command_sent = True
+        self._interrupted = False
         get_pwd_command = f"{command};" + r'printf "\e]2025;$(pwd);\e\\"' + "\n"
         await self.write(get_pwd_command, hide_echo=True)
 
@@ -183,6 +194,7 @@ class Shell:
 
     async def interrupt(self) -> None:
         """Interrupt the running command."""
+        self._interrupted = True
         await self.write(b"\x03")
 
     def update_size(self, width: int, height: int) -> None:
@@ -332,6 +344,10 @@ class Shell:
                         ):
                             self.terminal.display = True
                     new_directory = self.terminal.current_directory
+                    if new_directory:
+                        # Reported by the shell at the end of the command
+                        self._command_sent = False
+                        self._idle_group = self._get_foreground_group()
                     if new_directory and new_directory != current_directory:
                         current_directory = new_directory
                         self.conversation.post_message(
@@ -352,6 +368,7 @@ class Shell:
             raise
         finally:
             self.master = None
+            self._command_sent = False
             self._finished = True
             self._ready_event.set()
             if (
