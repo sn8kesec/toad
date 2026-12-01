@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from contextlib import suppress
 import os
-import re
 import asyncio
 import codecs
 import fcntl
@@ -25,15 +24,6 @@ if TYPE_CHECKING:
     from toad.widgets.conversation import Conversation
 
 IS_MACOS = platform.system() == "Darwin"
-
-STARTUP_TIMEOUT_SECONDS = 2.0
-"""A shell that does not report its start in this time is used anyway."""
-
-REPORT_COMMAND = r'''printf "\033]2025;%s;NUMBER\033\\" "$(pwd)"'''
-"""Reports the end of a command, and the directory. POSIX has no `\\e`."""
-STARTED_COMMAND = r'''printf "\033]2025;;0\033\\"'''
-"""Reports that the shell has started."""
-RE_REPORT = re.compile(r"\x1b\]2025;[^\x1b]*;(\d+)\x1b")
 
 
 def resize_pty(fd, cols, rows):
@@ -93,16 +83,6 @@ class Shell:
 
         self._pid: int | None = None
         """Shell process id"""
-        self._sent_count = 0
-        """Number of commands sent"""
-        self._reported_count = 0
-        """Number of the last command that reported its end"""
-        self._interrupted = False
-        """Was the last command interrupted? It may not report its end."""
-        self._idle_group: int | None = None
-        """Foreground process group when the shell last reported, if it has"""
-        self._report_tail = ""
-        """Output that may be the start of a report"""
 
     @property
     def is_finished(self) -> bool:
@@ -137,45 +117,6 @@ class Shell:
         """
         return await asyncio.to_thread(self._is_busy)
 
-    def _get_foreground_group(self) -> int | None:
-        if self.master is None:
-            return None
-        try:
-            group = os.tcgetpgrp(self.master)
-        except OSError:
-            return None
-        return group if group > 0 else None
-
-    @property
-    def is_command_running(self) -> bool:
-        """Is there a command to interrupt? A background job does not count."""
-        if self._reported_count == self._sent_count:
-            return False
-        if not self._interrupted:
-            return True
-        # It may have ignored the interrupt, or have ended with no report
-        group = self._get_foreground_group()
-        if group is None or self._idle_group is None:
-            return False
-        return group != self._idle_group
-
-    def _read_reports(self, text: str) -> None:
-        """Follow the reports of the shell.
-
-        Args:
-            text: Output of the shell.
-        """
-        text = self._report_tail + text
-        end = 0
-        for match in RE_REPORT.finditer(text):
-            # The end of one report may start the next
-            end = match.end() - 1
-            self._reported_count = int(match[1])
-            self._idle_group = self._get_foreground_group()
-            self._ready_event.set()
-        start = text.rfind("\x1b", end)
-        self._report_tail = "" if start < 0 else text[start : start + 8192]
-
     async def wait_for_ready(self) -> None:
         await self._ready_event.wait()
 
@@ -194,10 +135,7 @@ class Shell:
         except OSError:
             pass
 
-        self._sent_count += 1
-        self._interrupted = False
-        report_command = REPORT_COMMAND.replace("NUMBER", str(self._sent_count))
-        get_pwd_command = f"{command};{report_command}\n"
+        get_pwd_command = f"{command};" + r'printf "\e]2025;$(pwd);\e\\"' + "\n"
         await self.write(get_pwd_command, hide_echo=True)
 
     async def send_input(self, text: str, paste: bool = False) -> None:
@@ -249,18 +187,15 @@ class Shell:
             return 0
         text_bytes = text.encode("utf-8", "ignore") if isinstance(text, str) else text
 
-        if b"\x03" in text_bytes:
-            # An interrupted command may not report its end
-            self._interrupted = True
         if hide_echo:
             for line in text_bytes.split(b"\n"):
                 if line:
                     self._hide_echo.add(line)
-        self._hide_output = hide_output
         try:
             result = await asyncio.to_thread(os.write, self.master, text_bytes)
         except OSError:
             return 0
+        self._hide_output = hide_output
         return result
 
     async def run(self) -> None:
@@ -270,7 +205,6 @@ class Shell:
         master_file = None
         transport: asyncio.ReadTransport | None = None
         _process: asyncio.subprocess.Process | None = None
-        startup_timer: asyncio.TimerHandle | None = None
         ready = False
         aborted = False
 
@@ -329,16 +263,15 @@ class Shell:
                 return
 
             ready = True
-            # A command waits for the report, so that it can not be read first
-            startup_timer = loop.call_later(
-                STARTUP_TIMEOUT_SECONDS, self._ready_event.set
-            )
-            shell_start = self.shell_start.strip()
-            self._hide_echo.add(STARTED_COMMAND.encode("utf-8"))
-            await self.write(
-                f"{shell_start}\n{STARTED_COMMAND}\n".lstrip("\n"),
-                hide_output=self.hide_start,
-            )
+            self._ready_event.set()
+
+            if shell_start := self.shell_start.strip():
+                shell_start = self.shell_start.strip()
+                if not shell_start.endswith("\n"):
+                    shell_start += "\n"
+                await self.write(
+                    shell_start, hide_echo=False, hide_output=self.hide_start
+                )
 
             unicode_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
 
@@ -363,7 +296,6 @@ class Shell:
                         self._hide_echo.discard(string_bytes)
 
                 if line := unicode_decoder.decode(data, final=not data):
-                    self._read_reports(line)
                     if self.terminal is None or self.terminal.is_finalized:
                         previous_state = (
                             None if self.terminal is None else self.terminal.state
@@ -403,9 +335,6 @@ class Shell:
             raise
         finally:
             self.master = None
-            self._reported_count = self._sent_count
-            if startup_timer is not None:
-                startup_timer.cancel()
             self._finished = True
             self._ready_event.set()
             if (

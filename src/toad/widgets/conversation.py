@@ -1280,9 +1280,8 @@ class Conversation(containers.Vertical):
         if self.screen.get_selected_text():
             # Text is selected in the conversation, so the key copies it
             raise SkipAction()
-        # A command may have no terminal on display, and a terminal may stay after
-        # its command was interrupted
-        if self._shell is not None and self._shell.is_command_running:
+        terminal = self._terminal
+        if terminal is not None and not terminal.is_finalized:
             await self.shell.interrupt()
             self.flash("Command interrupted", style="success")
         elif self.agent is not None and self.turn == "agent":
