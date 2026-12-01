@@ -46,6 +46,9 @@ def replay_log(path: str, delay: float) -> None:
     with open(path, encoding="utf-8") as log_file:
         for line in log_file:
             sender, _, body = line.partition(" ")
+            if not sender.startswith("["):
+                # A timestamp, which older logs do not have
+                sender, _, body = body.partition(" ")
             if sender != "[agent]":
                 continue
             try:

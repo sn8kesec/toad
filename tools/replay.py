@@ -2,7 +2,7 @@
 
     uv run python tools/replay.py [LOG] [--runs N] [--delay SECONDS]
 
-LOG is a file from Toad's log directory. Logs may contain private code, so do not
+LOG is a file from Toad's log directory, with or without timestamps. Logs may contain private code, so do not
 commit them. With no LOG, a generated session is used. Runs in a temporary profile
 and project.
 """
