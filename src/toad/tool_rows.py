@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import difflib
 import re
-from functools import lru_cache
 from pathlib import Path
 
 from rich.text import Text
 
+from toad.single_line import single_line
+
 TAIL_LINES = 3
+MAX_DIFF_COMPARISONS = 500_000
 MAX_TAIL_CHARACTERS = 8192
 
 
@@ -27,13 +29,28 @@ def relative_title(title: str, project_path: Path | str) -> str:
     return re.sub(rf"(?<![^\s\"'`(\[=:,]){re.escape(prefix)}(?=[^\s\"'`/])", "", title)
 
 
-@lru_cache(maxsize=256)
-def diff_counts(old_text: str, new_text: str) -> tuple[int, int]:
-    """Count the lines that a diff adds and removes."""
+def diff_counts(old_text: str, new_text: str) -> tuple[int, int] | None:
+    """Count the lines that a diff adds and removes.
+
+    Returns:
+        Lines added and removed, or `None` if it would take long to count them.
+    """
     old_lines, new_lines = old_text.splitlines(), new_text.splitlines()
+    # An edit leaves most of a file as it was
+    start = 0
+    for old_line, new_line in zip(old_lines, new_lines):
+        if old_line != new_line:
+            break
+        start += 1
+    old_lines, new_lines = old_lines[start:], new_lines[start:]
+    while old_lines and new_lines and old_lines[-1] == new_lines[-1]:
+        old_lines.pop()
+        new_lines.pop()
+    if len(old_lines) * len(new_lines) > MAX_DIFF_COMPARISONS:
+        return None
     added = removed = 0
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(
-        lambda line: line in {" ", "\t"}, old_lines, new_lines
+        None, old_lines, new_lines, autojunk=False
     ).get_opcodes():
         if tag != "equal":
             removed += i2 - i1
@@ -47,9 +64,12 @@ def output_lines(text: str) -> list[str]:
     Args:
         text: Output, which an agent may put in a code fence.
     """
-    lines = text.strip("\r\n").splitlines()
+    # A bare carriage return writes a line again
+    lines = [line.rstrip("\r") for line in text.strip("\r\n").split("\n")]
     if len(lines) > 1 and lines[0].startswith("```") and lines[-1].strip() == "```":
         lines = lines[1:-1]
+    while lines and not lines[-1].strip():
+        lines.pop()
     return lines
 
 
@@ -59,7 +79,7 @@ def tail(lines: list[str]) -> list[str]:
     for line in reversed(lines):
         # The text that a progress bar wrote last
         line = line.rstrip("\r").rpartition("\r")[2][:MAX_TAIL_CHARACTERS]
-        line = Text.from_ansi(line).plain.expandtabs(4).rstrip()
+        line = single_line(Text.from_ansi(line).plain.expandtabs(4)).rstrip()
         if line:
             plain.append(line)
         if len(plain) == TAIL_LINES:

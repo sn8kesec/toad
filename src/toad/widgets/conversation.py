@@ -880,6 +880,8 @@ class Conversation(containers.Vertical):
                     agent=self._agent_data["identity"],
                 )
 
+        # Calls from an earlier session
+        self._abandon_tool_calls()
         self.agent_ready = True
 
     async def on_unmount(self) -> None:

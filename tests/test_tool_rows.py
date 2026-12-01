@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from toad import tool_rows
+from toad.agent import AgentReady
 from toad.tool_rows import diff_counts, format_duration, output_lines, relative_title, tail
 from toad.widgets import tool_call as tool_call_module
 from toad.widgets.tool_call import ToolCall, ToolCallHeader, ToolCallTail
@@ -46,6 +47,10 @@ def test_relative_title_in_the_root():
         ("a\nb\n", "", (0, 2)),
         ("a\nb\nc\n", "a\nx\ny\nc\n", (2, 1)),
         ("a\n", "a\n", (0, 0)),
+        ("a\n" + "\n" * 300, "b\n" + "\n" * 300, (1, 1)),
+        ("a\n" * 2000, "", (0, 2000)),
+        # It would take long
+        ("a\n" * 2000, "b\n" * 2000, None),
     ],
 )
 def test_diff_counts(old, new, expected):
@@ -54,13 +59,17 @@ def test_diff_counts(old, new, expected):
 
 def test_output_lines():
     assert output_lines("```console\na\n\nb\n```") == ["a", "", "b"]
-    assert output_lines("a\nb\n\n") == ["a", "b"]
+    assert output_lines("a\r\nb\n \n") == ["a", "b"]
+    assert tail(output_lines("10%\r50%\r90%\r\n")) == ["90%"]
+    assert output_lines("10%\r50%\r90%\r") == ["10%\r50%\r90%"]
     assert output_lines("\n") == output_lines("") == []
 
 
 def test_tail():
     assert tail(["1", "2", "", "\x1b[31m3\x1b[0m", "4  "]) == ["2", "3", "4"]
     assert tail(["10%\r50%\r90%\r"]) == ["90%"]
+    (line,) = tail(["\x1bc\x9b31m\x1b]0;title\x07\x1b[3"])
+    assert line.isprintable()
     assert len(tail(["x" * 100_000])[0]) == tool_rows.MAX_TAIL_CHARACTERS
 
 
@@ -79,17 +88,19 @@ def text(value: str) -> dict:
     return {"type": "content", "content": {"type": "text", "text": value}}
 
 
-def call(kind: str, status: str, title: str = "Title", content=()) -> ToolCall:
+def call(
+    kind: str, status: str, title: str = "Title", content=(), id: str = "call-1"
+) -> ToolCall:
     return ToolCall(
         {
             "sessionUpdate": "tool_call",
-            "toolCallId": "call-1",
+            "toolCallId": id,
             "title": title,
             "kind": kind,
             "status": status,
             "content": list(content),
         },
-        id="call-1",
+        id=id,
     )
 
 
@@ -109,6 +120,8 @@ def test_title_is_one_line_relative_to_the_project(project):
         assert len(lines(run.query_one(ToolCallHeader))) == 1
         run.expanded = True
         assert run._row_title == command
+        run.tool_call = {**run.tool_call, "title": "one\x1bc\ntwo"}
+        assert run._row_title == "one c\ntwo"
 
     drive(make_app(project, mode=None), steps)
 
@@ -189,20 +202,82 @@ def test_command_shows_its_last_lines_and_time(project, monkeypatch):
     drive(make_app(project, mode=None), steps)
 
 
-def test_call_from_an_earlier_session_has_no_time(project):
+def test_calls_from_an_earlier_session_have_no_time(project, monkeypatch):
+    clock = 100.0
+    monkeypatch.setattr(tool_call_module, "monotonic", lambda: clock)
+
     async def steps(pilot) -> None:
+        nonlocal clock
         conversation = pilot.app.screen.conversation
-        run = await conversation.post(call("execute", "in_progress", "make"))
-        await run.update_tool_call(
-            {**run.tool_call, "status": "completed", "content": [text("x")]}
+        conversation.agent_ready = False
+        done = await conversation.post(call("execute", "in_progress", "make"))
+        left = call("execute", "in_progress", "left", [text("out")], "call-2")
+        await conversation.post(left)
+        clock += 60
+        await done.update_tool_call(
+            {**done.tool_call, "status": "completed", "content": [text("x")]}
         )
+        conversation.post_message(AgentReady())
+        await wait_for(pilot, lambda: conversation.agent_ready)
+        clock += 60
         await pilot.pause(0.1)
-        assert run._row_detail.plain == "+1 line"
+        assert done._row_detail.plain == "+1 line"
+        assert left._row_detail.plain == "+1 line"
+        assert lines(left.query_one(ToolCallHeader))[0].rstrip().endswith("–")
+        assert not left.query_one(ToolCallTail).display
 
     drive(make_app(project, mode=None), steps)
 
 
-@pytest.mark.parametrize("status, mark", [("pending", "–"), ("in_progress", "–"), ("failed", "failed")])
+def test_time_is_kept_at_the_end_of_the_turn(project, monkeypatch):
+    clock = 100.0
+    monkeypatch.setattr(tool_call_module, "monotonic", lambda: clock)
+
+    async def steps(pilot) -> None:
+        nonlocal clock
+        conversation = pilot.app.screen.conversation
+        run = await conversation.post(call("execute", "in_progress", "make"))
+        clock += 5
+        await run.update_tool_call({**run.tool_call, "status": "pending"})
+        clock += 60
+        # The time goes on
+        await run.update_tool_call({**run.tool_call, "status": "in_progress"})
+        clock += 2
+        await run.update_tool_call({**run.tool_call, "status": "completed"})
+        await conversation.agent_turn_over("end_turn")
+        await pilot.pause(0.1)
+        assert run._row_detail.plain == "7s"
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_status_update_keeps_the_diff(project):
+    from textual_diff_view import DiffView
+
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        edit = await conversation.post(call("edit", "pending", "E " * 90, diff_content()))
+        await wait_for(pilot, lambda: len(edit.query(DiffView)) == 1)
+        # A row that Toad expanded keeps to a line
+        header = edit.query_one(ToolCallHeader)
+        await wait_for(pilot, lambda: header.size.height == 1)
+        diff = edit.query_one(DiffView)
+        await edit.update_tool_call(
+            {**edit.tool_call, "status": "failed", "content": diff_content()}
+        )
+        await pilot.pause(0.1)
+        assert edit.query_one(DiffView) is diff and edit.has_class("-failed")
+        assert "failed" in edit.query_one(ToolCallHeader).visual.plain
+        await edit.update_tool_call({**edit.tool_call, "content": diff_content() * 2})
+        await wait_for(pilot, lambda: len(edit.query(DiffView)) == 2)
+        edit.expanded = False
+        edit.expanded = True
+        await wait_for(pilot, lambda: edit.query_one(ToolCallHeader).size.height > 1)
+
+    drive(make_app(project, mode=None), steps)
+
+
+@pytest.mark.parametrize("status, mark", [("pending", "–"), ("in_progress", "–"), (None, "–"), ("failed", "failed")])
 def test_call_with_no_result_at_the_end_of_the_turn(project, status, mark):
     async def steps(pilot) -> None:
         conversation = pilot.app.screen.conversation

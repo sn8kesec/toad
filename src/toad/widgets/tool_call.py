@@ -193,6 +193,9 @@ class ToolCall(containers.VerticalGroup):
         self._started: float | None = None
         self._duration: float | None = None
         self._timer: Timer | None = None
+        self._composed_content: list[protocol.ToolCallContent] = []
+        self._counts: tuple[int, int] | None = None
+        """Lines that the diffs add and remove"""
         self.set_reactive(ToolCall.tool_call, tool_call)
         super().__init__(id=id, classes=classes)
 
@@ -215,7 +218,25 @@ class ToolCall(containers.VerticalGroup):
             tool_call: New Tool call data.
         """
         self.tool_call = tool_call
-        await self.recompose()
+        if self.is_mounted and self._content == self._composed_content:
+            # What is shown of the content stays as it is
+            self._update_status()
+            self.check_expand()
+            self._update_time()
+            self._update_header()
+            with suppress(NoMatches):
+                self._update_tail(self.query_one(ToolCallTail))
+        else:
+            await self.recompose()
+
+    @property
+    def _content(self) -> list[protocol.ToolCallContent]:
+        return (self.tool_call or {}).get("content", None) or []
+
+    def _update_status(self) -> None:
+        status = (self.tool_call or {}).get("status")
+        self.set_class(status == "failed", "-failed")
+        self.set_class(status == "completed", "-completed")
 
     def get_block_menu(self) -> Iterable[MenuItem]:
         if self.expanded:
@@ -256,12 +277,9 @@ class ToolCall(containers.VerticalGroup):
         return False
 
     def compose(self) -> ComposeResult:
-        tool_call = self.tool_call
-        assert tool_call is not None
-        content: list[protocol.ToolCallContent] = tool_call.get("content", None) or []
-
-        self.set_class(tool_call.get("status") == "failed", "-failed")
-        self.set_class(tool_call.get("status") == "completed", "-completed")
+        content = self._composed_content = self._content
+        self._counts = self._count_lines()
+        self._update_status()
 
         self.has_content = self._has_renderable_content(content)
 
@@ -279,7 +297,7 @@ class ToolCall(containers.VerticalGroup):
 
     def on_mount(self) -> None:
         self.check_expand()
-        self._timer = self.set_interval(1.0, self._update_header, pause=True)
+        self._timer = self.set_interval(1.0, self._tick, pause=True)
         self._update_time()
 
     @property
@@ -298,7 +316,7 @@ class ToolCall(containers.VerticalGroup):
     def _output(self) -> list[str]:
         """Lines of text that the tool gave."""
         lines: list[str] = []
-        for content in (self.tool_call or {}).get("content", None) or []:
+        for content in self._content:
             match content:
                 case {"type": "content", "content": {"type": "text", "text": str(text)}}:
                     lines += output_lines(text)
@@ -307,8 +325,13 @@ class ToolCall(containers.VerticalGroup):
     def _update_time(self) -> None:
         """Follow the time that a command runs."""
         running = self._is_command and self._is_running
-        if running and self._started is None:
-            self._started = monotonic()
+        has_result = (self.tool_call or {}).get("status") in ("completed", "failed")
+        if self._is_replayed or (self.abandoned and not has_result):
+            # It is not known how long it took
+            self._started = self._duration = None
+        elif running and (self._started is None or self._duration is not None):
+            self._started = monotonic() - (self._duration or 0)
+            self._duration = None
         elif not running and self._started is not None and self._duration is None:
             self._duration = monotonic() - self._started
         if self._timer is not None:
@@ -317,9 +340,24 @@ class ToolCall(containers.VerticalGroup):
             else:
                 self._timer.pause()
 
-    def _update_header(self) -> None:
+    @property
+    def _is_replayed(self) -> bool:
+        """Is this call from an earlier session, which is being loaded?"""
+        from toad.widgets.conversation import Conversation
+
+        if self.is_attached:
+            with suppress(NoMatches):
+                return not self.query_ancestor(Conversation).agent_ready
+        return False
+
+    def _tick(self) -> None:
+        self._update_header(layout=False)
+
+    def _update_header(self, layout: bool = True) -> None:
         with suppress(NoMatches):
-            self.query_one(ToolCallHeader).update(self.tool_call_header_content)
+            self.query_one(ToolCallHeader).update(
+                self.tool_call_header_content, layout=layout
+            )
 
     def _update_tail(self, widget: ToolCallTail) -> ToolCallTail:
         show = self._is_command and self._is_running and not self.expanded
@@ -360,9 +398,9 @@ class ToolCall(containers.VerticalGroup):
     @property
     def _diffs(self) -> Iterable[tuple[str, str]]:
         """Text of files before and after the call."""
-        for content in (self.tool_call or {}).get("content", None) or []:
+        for content in self._content:
             match content:
-                case {"type": "diff", "newText": str(new_text)}:
+                case {"type": "diff", "path": _, "newText": str(new_text)}:
                     old_text = content.get("oldText")
                     yield (old_text if isinstance(old_text, str) else "", new_text)
 
@@ -382,21 +420,30 @@ class ToolCall(containers.VerticalGroup):
             with suppress(NoMatches):
                 project_path = self.query_ancestor(Conversation).project_path
                 title = relative_title(title, project_path)
-        return title if self.expanded else single_line(title)
+        if self.has_class("-full-title"):
+            return "\n".join(single_line(line) for line in title.split("\n"))
+        return single_line(title)
+
+    def _count_lines(self) -> tuple[int, int] | None:
+        added = removed = 0
+        for diff in self._diffs:
+            if (counts := diff_counts(*diff)) is None:
+                return None
+            added += counts[0]
+            removed += counts[1]
+        return added, removed
 
     @property
     def _row_detail(self) -> Content:
         """Numbers beside the status."""
         parts: list[Content] = []
-        if self._is_edit:
-            counts = [diff_counts(*diff) for diff in self._diffs]
-            added, removed = (sum(column) for column in zip(*counts))
+        if self._is_edit and self._counts is not None:
+            added, removed = self._counts
             parts += [
                 Content.styled(f"+{added}", "$text-success"),
                 Content.styled(f"−{removed}", "$text-error"),
             ]
         if self._is_command and self._started is not None:
-            # A call from an earlier session is over at once
             seconds = (
                 monotonic() - self._started
                 if self._duration is None
@@ -419,7 +466,7 @@ class ToolCall(containers.VerticalGroup):
         tool_call = self.tool_call
         assert tool_call is not None
         title = self._row_title
-        status = tool_call.get("status", "pending")
+        status = tool_call.get("status") or "pending"
 
         expand_icon = Content.styled(
             "▾ " if self.expanded else "▸ ",
@@ -445,6 +492,8 @@ class ToolCall(containers.VerticalGroup):
         )
 
     def watch_expanded(self, expanded: bool) -> None:
+        # A row that Toad expanded keeps to a line
+        self.set_class(expanded and self._manual_expand, "-full-title")
         self._update_header()
         with suppress(NoMatches):
             self._update_tail(self.query_one(ToolCallTail))
