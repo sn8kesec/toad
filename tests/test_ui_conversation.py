@@ -635,8 +635,9 @@ def test_prune_keeps_pending_and_in_progress_tools_only(project):
                     "\n\n".join(f"fill {batch} line {index}" for index in range(25))
                 )
             )
+        # Not always in the same pass
         await wait_for(pilot, lambda: not first.is_attached)
-        assert not done.is_attached
+        await wait_for(pilot, lambda: not done.is_attached)
         assert pending.is_attached
         assert running.is_attached
 
