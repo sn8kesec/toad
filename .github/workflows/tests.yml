@@ -1,5 +1,6 @@
 name: Tests
-# The commit under test, which a later run looks for. It merges the branch with main.
+# The commit under test, which a later run looks for. For a pull request, it merges
+# the branch with main.
 run-name: Tests of ${{ github.sha }}
 
 on:
@@ -56,16 +57,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        # The last run that tested counts, with the result of its last attempt.
-        # If it cannot be read, the tests run.
+        # The last run counts, with the result of its last attempt. Its conclusion
+        # may follow the end of its job. If there is none, the tests run.
         run: |
-          url=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/tests.yml/runs?event=pull_request&head_sha=$HEAD_SHA&per_page=100" --jq '
-            [.workflow_runs[]
-             | select(.id != (env.GITHUB_RUN_ID | tonumber))
-             | select(.display_title == "Tests of " + env.GITHUB_SHA)
-             | select(.conclusion != "skipped")]
-            | sort_by(.run_started_at) | last
-            | select(.conclusion == "success") | .html_url') || url=
+          for _ in 1 2 3 4 5 6; do
+            result=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/tests.yml/runs?event=pull_request&head_sha=$HEAD_SHA&per_page=100" --jq '
+              [.workflow_runs[]
+               | select(.id != (env.GITHUB_RUN_ID | tonumber))
+               | select(.display_title == "Tests of " + env.GITHUB_SHA)
+               | select(.conclusion != "skipped")]
+              | sort_by(.run_started_at) | last // empty
+              | "\(.conclusion // "pending") \(.html_url)"') || result=
+            [ "${result%% *}" = pending ] || break
+            sleep 5
+          done
+          url=
+          if [ "${result%% *}" = success ]; then url=${result#* }; fi
           if [ -n "$url" ]; then
             echo "url=$url" >> "$GITHUB_OUTPUT"
             echo "::notice::Already passed in $url"
