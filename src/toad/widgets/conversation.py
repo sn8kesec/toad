@@ -14,7 +14,6 @@ from time import monotonic
 
 from typing import Callable, Any
 
-from rich.segment import Segment
 
 from textual import log, on, work
 from textual.app import ComposeResult
@@ -26,6 +25,7 @@ from textual.binding import Binding
 from textual.content import Content
 from textual.geometry import clamp
 from textual.css.query import NoMatches
+from textual.dom import NoScreen
 from textual.widget import Widget
 from textual.widgets import Static
 from textual.widgets.markdown import MarkdownBlock, MarkdownFence
@@ -33,7 +33,6 @@ from textual.geometry import Offset, Spacing, Region
 from textual.reactive import var
 from textual.layouts.grid import GridLayout
 from textual.layout import WidgetPlacement
-from textual.strip import Strip
 
 
 from toad import jsonrpc, messages
@@ -484,6 +483,14 @@ class Conversation(containers.Vertical):
         """Unexpected errors already shown, so each is shown once."""
 
     @property
+    def _has_reader(self) -> bool:
+        """Does the user read or select what is on screen, and not follow the end?"""
+        try:
+            return not self._is_following_bottom or bool(self.screen.selections)
+        except (NoMatches, NoScreen):
+            return False
+
+    @property
     def _agent_thought(self) -> AgentThought | None:
         """The thought that the agent adds to, which is finished when it is replaced."""
         return self._current_thought
@@ -491,7 +498,7 @@ class Conversation(containers.Vertical):
     @_agent_thought.setter
     def _agent_thought(self, thought: AgentThought | None) -> None:
         if (current := self._current_thought) is not None and current is not thought:
-            current.finished = True
+            current.finish(keep_open=self._has_reader)
         self._current_thought = thought
 
     def update_title(self) -> None:
@@ -794,6 +801,8 @@ class Conversation(containers.Vertical):
             if (cursor_block := self.cursor_block) is None:
                 return False
             elif isinstance(cursor_block, ExpandProtocol):
+                if not cursor_block.can_expand():
+                    return None if action == "expand_block" else False
                 if action == "expand_block":
                     return False if cursor_block.is_block_expanded() else True
                 else:

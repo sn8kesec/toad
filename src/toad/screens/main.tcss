@@ -6,6 +6,8 @@ Note,MarkdownNote {
         width: auto;
     }
     &.-error {
+        # The border takes the first cell
+        padding: 0 1 0 0;
         border: round $error;
     }    
     &.-stop-reason {        
@@ -116,7 +118,6 @@ Conversation {
     #cursor-container {            
         height: auto;
         width: 1;                    
-        color: $foreground 7%;            
                 
         &> Cursor {
             height: 0;            

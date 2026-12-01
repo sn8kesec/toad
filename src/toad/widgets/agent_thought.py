@@ -23,6 +23,7 @@ class AgentThought(Markdown, can_focus=True):
 ## Agent thoughts
 
 - **cursor keys** Scroll
+- **click the title, or space on the selected block** Expand a finished thought
 """
 
     BINDINGS: ClassVar[list[BindingType]] = [
@@ -45,6 +46,11 @@ class AgentThought(Markdown, can_focus=True):
     """Has the agent gone on to something else? Then it is shown as one line."""
     expanded: var[bool] = var(False)
 
+    def __init__(self, markdown: str = "") -> None:
+        super().__init__(markdown)
+        self._text = markdown
+        """All of the text, some of which may wait to be shown"""
+
     @property
     def is_collapsed(self) -> bool:
         return self.finished and not self.expanded
@@ -52,7 +58,7 @@ class AgentThought(Markdown, can_focus=True):
     @property
     def summary(self) -> str:
         """The first line with text."""
-        for line in self.source.splitlines():
+        for line in self._text.splitlines():
             if text := single_line(line).strip("#*_`>-| \t"):
                 return text[:MAX_SUMMARY_LENGTH]
         return ""
@@ -69,20 +75,39 @@ class AgentThought(Markdown, can_focus=True):
         # so ask again when the styles have changed
         self.call_after_refresh(self.refresh, layout=True)
 
+    def finish(self, keep_open: bool) -> None:
+        """The agent has gone on to something else.
+
+        Args:
+            keep_open: Is there a reader, whose text must not move?
+        """
+        self.expanded = keep_open
+        self.finished = True
+
     def watch_finished(self) -> None:
         self._update_collapsed()
+        self._update_cursor()
 
     def watch_expanded(self) -> None:
         self._update_collapsed()
+        self._update_cursor()
+
+    def _update_cursor(self) -> None:
         from toad.widgets.conversation import Conversation
 
         with suppress(NoMatches):
             conversation = self.query_ancestor(Conversation)
+            conversation.refresh_bindings()
             self.call_after_refresh(conversation.cursor.update_follow)
 
     def on_click(self, event: events.Click) -> None:
-        # The title, which is the top border
-        if self.finished and event.y == 0:
+        # The title is the top border. A click on a block in the thought bubbles.
+        if (
+            self.finished
+            and event.widget is self
+            and event.y == 0
+            and not self.screen.get_selected_text()
+        ):
             event.stop()
             self.expanded = not self.expanded
 
@@ -96,13 +121,13 @@ class AgentThought(Markdown, can_focus=True):
         self.expanded = False
 
     def is_block_expanded(self) -> bool:
-        return not self.is_collapsed
+        return self.expanded
 
     def get_block_menu(self) -> Iterable[MenuItem]:
         yield from ()
 
     def get_block_content(self, destination: str) -> str | None:
-        return self.source
+        return self._text
 
     def watch_loading(self, loading: bool) -> None:
         self.set_class(loading, "-loading")
@@ -115,6 +140,7 @@ class AgentThought(Markdown, can_focus=True):
 
     async def append_fragment(self, fragment: str) -> None:
         self.loading = False
+        self._text += fragment
         await self.stream.write(fragment)
         # Only a maximized thought scrolls. An anchor is not set again, so the
         # user may scroll up.

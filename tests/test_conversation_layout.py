@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from toad.widgets.agent_response import AgentResponse
@@ -19,11 +21,10 @@ from ui_support import make_app, wait_for
 
 
 def text_columns(widget) -> set[int]:
-    """Columns where the lines on screen start."""
+    """Columns where the text of lines on screen starts."""
+    rows = (re.sub("[─-╿]", " ", line) for line in lines(widget))
     return {
-        widget.region.x + len(line) - len(line.lstrip())
-        for line in lines(widget)
-        if line.strip()
+        widget.region.x + len(row) - len(row.lstrip()) for row in rows if row.strip()
     }
 
 
@@ -39,25 +40,29 @@ def test_blocks_have_one_left_edge(project):
             ShellResult("ls"),
             Note("Note"),
             MarkdownNote("Note"),
+            # Its border is at the first cell
+            Note("Note", classes="-error"),
         ):
             block = await conversation.post(widget)
             await pilot.pause(0.2)
-            columns[type(widget).__name__] = text_columns(block)
+            assert (found := text_columns(block))
+            columns[repr(widget)] = found
         assert len(set().union(*columns.values())) == 1, columns
 
     drive(make_app(project, mode=None), steps)
 
 
-def rail(conversation) -> str:
-    """Characters in the column of the rail."""
+def rail(conversation) -> list[int]:
+    """Rows on screen where the rail is drawn."""
     container = conversation.query_one("#cursor-container")
     x = container.region.x
     rows = conversation.app.screen._compositor.render_strips()
     top, bottom = conversation.window.region.y, conversation.window.region.bottom
-    return "".join(
-        "".join(segment.text for segment in row.crop(x, x + 1))
-        for row in rows[top:bottom]
-    )
+    return [
+        y
+        for y in range(top, bottom)
+        if "".join(segment.text for segment in rows[y].crop(x, x + 1)).strip()
+    ]
 
 
 def test_rail_is_beside_the_selected_block(project):
@@ -66,13 +71,14 @@ def test_rail_is_beside_the_selected_block(project):
         await conversation.post(UserInput("Hello"))
         response = await conversation.post(AgentResponse("one\n\ntwo\n\nthree"))
         await pilot.pause(0.2)
-        assert rail(conversation).strip() == ""
+        assert rail(conversation) == []
         await pilot.press("alt+up")
         cursor = conversation.query_one(Cursor)
         await wait_for(pilot, lambda: cursor.follow_widget is not None)
         await pilot.pause(0.2)
-        marked = len(rail(conversation).replace(" ", ""))
-        assert 0 < marked <= response.region.height
+        marked = rail(conversation)
+        region = conversation.cursor_block_child.region
+        assert marked and set(marked) <= set(range(region.y, region.bottom))
 
     drive(make_app(project, mode=None), steps)
 
@@ -99,6 +105,10 @@ def test_finished_thought_is_one_line(project):
             await wait_for(pilot, lambda: "And that." in screen_text(pilot.app))
             assert "▾ Thought" in screen_text(pilot.app)
             await pilot.pause(0.3)
+            # A click on the text is not for the title
+            await pilot.click(thought.children[-1], offset=(1, 0))
+            await pilot.pause(0.3)
+            assert thought.expanded
             await pilot.click(thought, offset=(3, 0))
             await wait_for(pilot, lambda: thought.region.height == 1)
 
@@ -150,6 +160,63 @@ def test_finished_thought_is_shown_when_maximized(project):
     drive(make_app(project, mode=None), steps)
 
 
-@pytest.mark.parametrize("source", ["", "---", "\n\n"])
-def test_thought_with_no_text(source):
-    assert AgentThought(source).summary == ""
+def test_thought_stays_open_for_a_reader(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        thought = await conversation.post_agent_thought(THOUGHT)
+        await pilot.pause(0.2)
+        await pilot.press("alt+up")
+        await wait_for(pilot, lambda: conversation.cursor_block is thought)
+        # It can not be collapsed while the agent adds to it
+        assert not conversation.check_action("collapse_block", ())
+        assert not conversation.check_action("expand_block", ())
+        marked, region = rail(conversation), thought.region
+        conversation.new_block()
+        await pilot.pause(0.5)
+        assert thought.finished and not thought.is_collapsed
+        assert (rail(conversation), thought.region) == (marked, region)
+        await pilot.press("space")
+        await wait_for(pilot, lambda: thought.region.height == 1)
+        await wait_for(pilot, lambda: rail(conversation) == [thought.region.y])
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_thought_above_the_selected_block_stays_open(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        thought = await conversation.post_agent_thought(THOUGHT)
+        note = Note("Note")
+        # Without a new block, which would finish the thought
+        await conversation.post(note, new_block=False)
+        await pilot.pause(0.2)
+        await pilot.press("alt+up")
+        await wait_for(pilot, lambda: conversation.cursor_block is note)
+        await pilot.pause(0.2)
+        before = note.region, rail(conversation)
+        conversation.new_block()
+        await pilot.pause(0.5)
+        assert thought.finished
+        assert (note.region, rail(conversation)) == before
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_summary_has_text_that_is_not_shown_yet(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        for fragment in ("**Rea", "ding", " it**\n\n", "More"):
+            thought = await conversation.post_agent_thought(fragment)
+        conversation.new_block()
+        assert thought.summary == "Reading it"
+        assert "Reading it" in str(thought.border_title)
+        assert thought.get_block_content("clipboard") == "**Reading it**\n\nMore"
+
+    drive(make_app(project, mode=None), steps)
+
+
+@pytest.mark.parametrize(
+    "source, expected", [("", ""), ("---\n\n", ""), ("# Title\ntext", "Title")]
+)
+def test_summary(source, expected):
+    assert AgentThought(source).summary == expected

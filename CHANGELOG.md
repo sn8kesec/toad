@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Name a session by the title from the agent, unless it was renamed
 - Show the agent's model and effort, and change any option of the agent with ctrl+o
 - A finished thought is one line, which a click or space expands
-- The blocks of the conversation have one left edge, and the rail is only beside the selected block
+- Messages, thoughts, tool calls and notes have one left edge, and the rail is only beside the selected block
 - Edits are expanded by default, and show how many lines they add and remove; "Tool call expand" in settings has the earlier choices
 - A running command shows its last three lines and its time, and a finished one how long it took and how many lines it printed
 - Titles of tool calls are one line with paths relative to the project, and a call with no result shows – at the end of the turn
