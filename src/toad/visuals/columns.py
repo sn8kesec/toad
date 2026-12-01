@@ -107,9 +107,10 @@ class Columns:
         if self._optimal_width_cache is not None:
             return self._optimal_width_cache
         gutter_width = (len(self.columns) - 1) * self.gutter
-        optimal_width = max(
-            sum(content.cell_length for content in row) + gutter_width
-            for row in self.rows
+        # The widest cell of every column, which may be in different rows
+        optimal_width = gutter_width + sum(
+            max(content.cell_length for content in column)
+            for column in zip(*self.rows)
         )
         self._optimal_width_cache = optimal_width
         return optimal_width
@@ -218,6 +219,10 @@ class Columns:
             column_renders: list[list[list[Segment]]] = []
             for content_width, content in zip(widths, row):
                 assert content_width is not None
+                if content_width <= 0:
+                    # Content can not be wrapped to no width
+                    column_renders.append([[]])
+                    continue
                 segments = [
                     line.truncate(content_width, pad=True).render_segments(style)
                     for line in content.wrap(content_width)

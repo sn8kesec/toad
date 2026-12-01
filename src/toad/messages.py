@@ -6,6 +6,7 @@ from textual.content import Content
 from textual.widget import Widget
 from textual.message import Message
 
+from toad.agent_options import AgentOption
 from toad.session_tracker import SessionState
 
 
@@ -53,8 +54,11 @@ class InsertPath(Message):
 
 
 @dataclass
-class ChangeMode(Message):
-    mode_id: str | None
+class ChangeOption(Message):
+    """The user selected a value for one of the agent's options."""
+
+    option: AgentOption
+    value: str
 
 
 @dataclass

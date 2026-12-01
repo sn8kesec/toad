@@ -500,7 +500,7 @@ Prompt {
         }
     }
 
-    #info-container ModeSwitcher {
+    OptionPicker {
         border: none;
         background: $ui-raised;
         &:focus {
@@ -541,28 +541,47 @@ Prompt {
             text-overflow: ellipsis;                           
         }
         
-        ModeInfo {
+        OptionInfo {
             padding: 0 1;
-            margin: 0 0;
             color: $foreground;
-            dock: right; 
-            display: none;
-        }        
-    }
+            width: auto;
+            height: 1;
+            &.-hidden, &.-dropped {
+                display: none;
+            }
+        }
 
-    &.-has-mode #info-container ModeInfo {
-        display: block;
+        #effort-info {
+            color: $ui-muted;
+        }
+
+        #mode-info {
+            dock: right;
+        }
+
+        StatusLine.-dropped {
+            display: none;
+        }
+
+        &.-no-path {
+            CondensedPath {
+                display: none;
+            }
+            StatusLine {
+                width: 1fr;
+            }
+        }
     }
 
 }
 
 
-ModeInfo:hover {
+OptionInfo:hover {
     text-style: underline;
     pointer: pointer;
 }
 
-ModeSwitcher {
+OptionPicker {
 
     max-height: 50vh;
         

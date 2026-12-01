@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
-from typing import TYPE_CHECKING, Callable, Literal, Self
+from typing import Callable, Literal, Self
 
+from rich.cells import cell_len
 from textual import on
 from textual.reactive import var, Initialize
 from textual.app import ComposeResult
@@ -14,10 +15,9 @@ from textual.binding import Binding
 from textual.content import Content
 from textual import getters
 from textual.message import Message
-from textual.widgets import OptionList, TextArea, Label
+from textual.widgets import TextArea, Label
 from textual import containers
 from textual.widget import Widget
-from textual.widgets.option_list import Option
 from textual.widgets.text_area import Selection
 from textual import events
 
@@ -25,8 +25,16 @@ from toad.app import ToadApp
 from toad import messages
 from toad.widgets.highlighted_textarea import HighlightedTextArea
 from toad.widgets.condensed_path import CondensedPath
+from toad.widgets.option_picker import OptionPicker
 from toad.widgets.path_search import PathSearch
 from toad.widgets.plan import Plan
+from toad.agent_options import (
+    EFFORT_CATEGORY,
+    MODE_CATEGORY,
+    MODEL_CATEGORY,
+    AgentOption,
+    find_option,
+)
 from toad.answer import Answer
 from toad.widgets.question import Ask, Question
 from toad.widgets.slash_complete import SlashComplete
@@ -35,21 +43,13 @@ from toad.slash_command import SlashCommand
 from toad.prompt.extract import extract_paths_from_prompt
 from toad.path_complete import PathComplete
 
-if TYPE_CHECKING:
-    from toad.acp.agent import Mode
-
-
-class ModeSwitcher(OptionList):
-    BINDING_GROUP_TITLE = "Mode switcher"
-    BINDINGS = [Binding("escape", "dismiss", "Dismiss mode switcher")]
-
-    @on(OptionList.OptionSelected)
-    def on_option_selected(self, event: OptionList.OptionSelected):
-        self.post_message(messages.ChangeMode(event.option_id))
-        self.blur()
-
-    def action_dismiss(self):
-        self.blur()
+OPTION_INFO = {
+    "model-info": MODEL_CATEGORY,
+    "effort-info": EFFORT_CATEGORY,
+    "mode-info": MODE_CATEGORY,
+}
+HIDE_SETTINGS = {"AgentInfo": "agent-title", "StatusLine": "status-line"}
+MIN_PATH_WIDTH = 12
 
 
 class InvokeFileSearch(Message):
@@ -64,8 +64,40 @@ class AgentInfo(Label):
     pass
 
 
-class ModeInfo(Label):
-    pass
+class OptionInfo(Label):
+    """The current value of one of the agent's options. A click opens the picker."""
+
+    MAX_WIDTH = 24
+    option: var[AgentOption | None] = var(None)
+
+    def __init__(self, id: str) -> None:
+        super().__init__(id=id, markup=False)
+
+    def watch_option(self, option: AgentOption | None) -> None:
+        self.set_class(option is None, "-hidden")
+        if option is not None:
+            current = option.current_value
+            name = current.name
+            label = name
+            if (
+                option.category == MODEL_CATEGORY
+                and current.value == "default"
+                and any(value.name == current.description for value in option.values)
+            ):
+                # Claude Code describes its default by the name of another value
+                label = current.description
+            self.update(Content(label).truncate(self.MAX_WIDTH, ellipsis=True))
+            self.tooltip = Content.from_markup(
+                "[b]$option[/]: $name\n$description\n\n[dim](click to change)",
+                option=option.name,
+                name=name,
+                description=current.description,
+            )
+
+    def on_click(self, event: events.Click) -> None:
+        event.stop()
+        if self.option is not None:
+            self.query_ancestor(Prompt).option_picker.open(self.option.id)
 
 
 class StatusLine(Label):
@@ -457,7 +489,7 @@ class Prompt(containers.VerticalGroup):
     path_search = getters.query_one(PathSearch)
     slash_complete = getters.query_one(SlashComplete)
     question = getters.query_one(Question)
-    mode_switcher = getters.query_one(ModeSwitcher)
+    option_picker = getters.query_one(OptionPicker)
 
     slash_commands: var[list[SlashCommand]] = var(list)
     shell_mode = var(False)
@@ -470,8 +502,7 @@ class Prompt(containers.VerticalGroup):
     _ask: var[Ask | None] = var(None)
     plan: var[list[Plan.Entry]]
     agent_ready: var[bool] = var(False)
-    current_mode: var[Mode | None] = var(None)
-    modes: var[dict[str, Mode] | None] = var(None)
+    agent_options: var[list[AgentOption]] = var(list)
     status: var[str | Content] = var("")
 
     app = getters.app(ToadApp)
@@ -503,15 +534,47 @@ class Prompt(containers.VerticalGroup):
             self.prompt_text_area.get_cursor_line_end_location()
         )
 
-    def watch_current_mode(self, mode: Mode | None) -> None:
-        self.set_class(mode is not None, "-has-mode")
-        if mode is not None:
-            tooltip = Content.from_markup(
-                "[b]$description[/]\n\n[dim](click to open mode switcher)",
-                description=mode.description,
+    def watch_agent_options(self, agent_options: list[AgentOption]) -> None:
+        for id, category in OPTION_INFO.items():
+            info = self.query_one(f"#{id}", OptionInfo)
+            info.option = find_option(agent_options, category)
+        self.fit_info()
+
+    def fit_info(self) -> None:
+        """Drop fields of the info row that do not fit."""
+        self.call_after_refresh(self._fit_info)
+
+    def _fit_info(self) -> None:
+        if not self.is_attached:
+            return
+
+        def width(selector: str) -> int:
+            margin = 2
+            widget = self.query_one(f"#info-container {selector}", Label)
+            # A dropped field is measured, and one that is hidden otherwise is not
+            if widget.has_class("-hidden") or self.app.has_class(
+                f"-hide-{HIDE_SETTINGS.get(selector)}"
+            ):
+                return 0
+            content = widget.content
+            return margin + (
+                content.cell_length
+                if isinstance(content, Content)
+                else cell_len(str(content))
             )
-            self.query_one(ModeInfo).with_tooltip(tooltip).update(mode.name)
-        self.watch_modes(self.modes)
+
+        container = self.query_one("#info-container")
+        available = container.size.width
+        available -= width("AgentInfo") + width("#mode-info")
+        fits = True
+        # In the order they are kept
+        for selector in ("#model-info", "StatusLine", "#effort-info"):
+            needed = width(selector)
+            fits = fits and needed <= available
+            self.query_one(f"#info-container {selector}").set_class(not fits, "-dropped")
+            if fits:
+                available -= needed
+        container.set_class(not fits or available < MIN_PATH_WIDTH, "-no-path")
 
     def watch_project_path(self, old_path: Path, new_path: Path) -> None:
         """Invalidate paths when project path changes; refresh only if open."""
@@ -666,47 +729,28 @@ class Prompt(containers.VerticalGroup):
             # Closes at once if it is the current screen, or when it next is
             screen.close(None)
 
-    @on(events.Click, "ModeInfo")
-    def on_click(self):
-        self.mode_switcher.focus()
-
-    def watch_modes(self, modes: dict[str, Mode] | None) -> None:
-        from toad.visuals.columns import Columns
-
-        columns = Columns("auto", "auto", "flex")
-        if modes is not None:
-            mode_list = sorted(modes.values(), key=lambda mode: mode.name.lower())
-            for mode in mode_list:
-                columns.add_row(
-                    (
-                        Content.styled("✓", "$text-success")
-                        if self.current_mode and mode.id == self.current_mode.id
-                        else ""
-                    ),
-                    Content.from_markup("[bold]$mode[/]", mode=mode.name),
-                    Content.styled(mode.description or "", "dim"),
-                )
-        else:
-            mode_list = []
-
-        self.mode_switcher.set_options(
-            [Option(row, id=mode.id) for row, mode in zip(columns, mode_list)]
-        )
-        if self.current_mode is not None:
-            self.mode_switcher.highlighted = self.mode_switcher.get_option_index(
-                self.current_mode.id
-            )
-
     def watch_agent_ready(self, ready: bool) -> None:
         self.set_class(not ready, "-not-ready")
         if ready:
             self.query_one(AgentInfo).update(self.agent_info)
+            self.fit_info()
 
     def watch_agent_info(self, agent_info: Content) -> None:
         if self.agent_ready:
             self.query_one(AgentInfo).update(agent_info)
         else:
             self.query_one(AgentInfo).update("Initializing…")
+        self.fit_info()
+
+    def watch_status(self) -> None:
+        self.fit_info()
+
+    def on_resize(self) -> None:
+        self.fit_info()
+
+    def on_mount(self) -> None:
+        # A setting may hide a field
+        self.app.settings_changed_signal.subscribe(self, lambda _: self.fit_info())
 
     def watch_multiline(self) -> None:
         self.update_prompt()
@@ -901,10 +945,13 @@ class Prompt(containers.VerticalGroup):
                 )
         with containers.HorizontalGroup(id="info-container"):
             yield AgentInfo()
+            yield OptionInfo("model-info")
+            yield OptionInfo("effort-info")
             yield CondensedPath().data_bind(path=Prompt.working_directory)
             yield StatusLine(markup=False).data_bind(status=Prompt.status)
-            yield ModeSwitcher()
-            yield ModeInfo("mode")
+            yield OptionInfo("mode-info")
+        # Not in the info row, which may be hidden
+        yield OptionPicker().data_bind(agent_options=Prompt.agent_options)
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         return True

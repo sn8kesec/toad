@@ -30,7 +30,7 @@ CRASHES = {
     "rename_markup": ("MarkupError", "slash_command"),
     "late_session_update": ("KeyError", "update_session"),
     "permission_dropped": ("InvalidStateError", "request_permissions"),
-    "unlisted_mode": ("KeyError", "on_acp_set_modes"),
+    "unlisted_mode": ("KeyError", "on_acp_set_options"),
     "command_without_description": ("KeyError", "on_acp_available_commands_update"),
     "tab_open_quote": ("ValueError", "action_tab_complete"),
     "no_options": ("IndexError", "action_select"),

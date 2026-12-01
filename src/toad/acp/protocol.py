@@ -314,6 +314,14 @@ class CurrentModeUpdate(SchemaDict, total=False, extra_items=Any):
     sessionUpdate: Required[Literal["current_mode_update"]]
 
 
+# https://agentclientprotocol.com/protocol/session-config-options
+class ConfigOptionUpdate(SchemaDict, total=False, extra_items=Any):
+    # The options are parsed one by one, so that one the client
+    # does not know does not lose the others
+    configOptions: Required[list]
+    sessionUpdate: Required[Literal["config_option_update"]]
+
+
 class UsageUpdate(SchemaDict, total=False, extra_items=object):
     sessionUpdate: Required[Literal["usage_update"]]
     used: Required[int]
@@ -330,6 +338,7 @@ type SessionUpdate = (
     | Plan
     | AvailableCommandsUpdate
     | CurrentModeUpdate
+    | ConfigOptionUpdate
     | UsageUpdate
 )
 
@@ -378,6 +387,7 @@ class InitializeResponse(SchemaDict, total=False, extra_items=Any):
 class NewSessionResponse(SchemaDict, total=False, extra_items=Any):
     _meta: object
     sessionId: Required[str]
+    configOptions: list | None
     # Unstable from here
     models: SessionModelState | None
     modes: SessionModeState | None
@@ -386,6 +396,7 @@ class NewSessionResponse(SchemaDict, total=False, extra_items=Any):
 # https://agentclientprotocol.com/protocol/schema#loadsessionresponse
 class LoadSessionResponse(SchemaDict, total=False, extra_items=Any):
     _meta: object
+    configOptions: list | None
     modes: SessionModeState | None
 
 
@@ -443,6 +454,12 @@ class WaitForTerminalExitResponse(TypedDict, total=False, extra_items=Any):
 # https://agentclientprotocol.com/protocol/schema#setsessionmoderesponse
 class SetSessionModeResponse(TypedDict, total=False, extra_items=Any):
     meta: dict
+
+
+# https://agentclientprotocol.com/protocol/session-config-options
+class SetSessionConfigOptionResponse(SchemaDict, total=False, extra_items=Any):
+    _meta: object
+    configOptions: Required[list]
 
 
 # ---------------------------------------------------------------------------------------

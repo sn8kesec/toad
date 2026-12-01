@@ -23,12 +23,15 @@ from ui_support import make_app, wait_for
 def test_edit_card_shows_the_file_and_the_draft(project, size):
     async def steps(pilot) -> None:
         conversation = pilot.app.screen.conversation
+        await wait_for(pilot, lambda: conversation.prompt.prompt_text_area.has_focus)
+        await pilot.press(*"mydraft")
         request(conversation, diff_content(), "edit")
         await wait_for(pilot, lambda: conversation.prompt.request is not None)
         await wait_for(pilot, lambda: "src/upload.py" in screen_text(pilot.app))
         text = screen_text(pilot.app)
         assert "wishes to change 1 file" in text
         assert "shift+tab" in text
+        assert "mydraft" in text
         prompt = conversation.prompt.prompt_text_area
         assert pilot.app.screen.region.contains_region(prompt.region)
         conversation.prompt.cancel_requests()

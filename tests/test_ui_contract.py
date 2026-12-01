@@ -1002,11 +1002,11 @@ def test_inline_approval_stands_out(project, compact):
     drive(make_app(project, mode=None, ui={"compact-input": compact}), steps)
 
 
-def test_mode_switcher_has_no_border(project):
+def test_option_picker_has_no_border(project):
     async def steps(pilot) -> None:
-        from toad.widgets.prompt import ModeSwitcher
+        from toad.widgets.option_picker import OptionPicker
 
-        switcher = pilot.app.screen.query_one(ModeSwitcher)
+        switcher = pilot.app.screen.query_one(OptionPicker)
         raised = Color.parse(pilot.app.get_css_variables()["ui-raised"])
         switcher.focus()
         await pilot.pause()

@@ -43,6 +43,7 @@ from toad.acp import messages as acp_messages
 from toad.app import ToadApp
 from toad.acp import protocol as acp_protocol
 from toad.answer import Answer
+from toad.agent_options import AgentOption, OptionError
 from toad.agent import AgentBase, AgentReady, AgentFail
 from toad.format_path import format_path
 from toad.directory_watcher import DirectoryWatcher, DirectoryChanged
@@ -64,7 +65,6 @@ from toad.menus import MenuItem
 from toad.widgets.shell_terminal import ShellTerminal
 
 if TYPE_CHECKING:
-    from toad.acp.agent import Mode
     from toad.widgets.terminal import Terminal
     from toad.widgets.agent_response import AgentResponse
     from toad.widgets.agent_thought import AgentThought
@@ -387,9 +387,9 @@ class Conversation(containers.Vertical):
         ),
         Binding(
             "ctrl+o",
-            "mode_switcher",
-            "Modes",
-            tooltip="Open the mode switcher",
+            "options",
+            "Options",
+            tooltip="Change the model, mode, and other options of the agent",
             show=False,
         ),
         Binding(
@@ -421,8 +421,7 @@ class Conversation(containers.Vertical):
     agent: var[AgentBase | None] = var(None, bindings=True)
     agent_info: var[Content] = var(Content())
     agent_ready: var[bool] = var(False)
-    modes: var[dict[str, Mode]] = var({}, bindings=True)
-    current_mode: var[Mode | None] = var(None)
+    agent_options: var[list[AgentOption]] = var(list, bindings=True)
     turn: var[Literal["agent", "client"] | None] = var(None, bindings=True)
     status: var[str | Content] = var("")
     column: var[bool] = var(False, toggle_class="-column")
@@ -615,8 +614,7 @@ class Conversation(containers.Vertical):
             working_directory=Conversation.working_directory,
             agent_info=Conversation.agent_info,
             agent_ready=Conversation.agent_ready,
-            current_mode=Conversation.current_mode,
-            modes=Conversation.modes,
+            agent_options=Conversation.agent_options,
             status=Conversation.status,
         )
 
@@ -772,8 +770,8 @@ class Conversation(containers.Vertical):
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action == "focus_terminal":
             return None if self._terminal is None else True
-        if action == "mode_switcher":
-            return bool(self.modes)
+        if action == "options":
+            return bool(self.agent_options)
         if action == "cancel":
             return True if (self.agent and self.turn == "agent") else None
         if action in {"expand_block", "collapse_block"}:
@@ -960,16 +958,9 @@ class Conversation(containers.Vertical):
         self.busy_count -= 1
 
     @work(exit_on_error=False)
-    @on(messages.ChangeMode)
-    async def on_change_mode(self, event: messages.ChangeMode) -> None:
-        await self.set_mode(event.mode_id)
-
-    @on(acp_messages.ModeUpdate)
-    @guarded
-    def on_mode_update(self, event: acp_messages.ModeUpdate) -> None:
-        if (modes := self.modes) is not None:
-            if (mode := modes.get(event.current_mode)) is not None:
-                self.current_mode = mode
+    @on(messages.ChangeOption)
+    async def on_change_option(self, event: messages.ChangeOption) -> None:
+        await self.set_option(event.option, event.value)
 
     @on(messages.UserInputSubmitted)
     async def on_user_input_submitted(self, event: messages.UserInputSubmitted) -> None:
@@ -1386,35 +1377,43 @@ class Conversation(containers.Vertical):
             if not message.result_future.done():
                 message.result_future.set_result((return_code or 0, signal))
 
-    async def set_mode(self, mode_id: str | None) -> None:
-        """Set the mode give its id (if it exists).
+    async def set_option(self, option: AgentOption, value: str) -> None:
+        """Set one of the agent's options.
 
         Args:
-            mode_id: Id of mode.
-
-        Returns:
-            `True` if the mode was changed, `False` if it didn't exist.
+            option: One of `agent_options`.
+            value: A value of the option.
         """
         if (agent := self.agent) is None:
             return
-        if mode_id is None:
-            self.current_mode = None
-        else:
-            if (error := await agent.set_mode(mode_id)) is not None:
-                self.notify(error, title="Set Mode", severity="error", markup=False)
-            elif (new_mode := self.modes.get(mode_id)) is not None:
-                self.current_mode = new_mode
-                self.flash(
-                    Content.from_markup("Mode changed to [b]$mode", mode=new_mode.name),
-                    style="success",
-                )
+        try:
+            option = await agent.set_option(option, value)
+        except Exception as error:
+            if not isinstance(error, OptionError):
+                log.error(f"set_option failed: {error!r}")
+            self.notify(
+                str(error)
+                if isinstance(error, OptionError)
+                else "The agent did not answer",
+                title=f"Set {option.name}",
+                severity="error",
+                markup=False,
+            )
+            return
+        self.flash(
+            Content.from_markup(
+                "$option is now [b]$name",
+                option=option.name,
+                name=option.current_value.name,
+            ),
+            style="success",
+        )
 
-    @on(acp_messages.SetModes)
+    @on(acp_messages.SetOptions)
     @guarded
-    async def on_acp_set_modes(self, message: acp_messages.SetModes):
-        self.modes = message.modes
-        # The agent may name a current mode it did not list
-        self.current_mode = self.modes.get(message.current_mode)
+    def on_acp_set_options(self, message: acp_messages.SetOptions) -> None:
+        message.stop()
+        self.agent_options = message.options
 
     @on(messages.HistoryMove)
     async def on_history_move(self, message: messages.HistoryMove) -> None:
@@ -2303,8 +2302,8 @@ class Conversation(containers.Vertical):
 
         webbrowser.open(f"file:///{svg_path}")
 
-    async def action_mode_switcher(self) -> None:
-        self.prompt.mode_switcher.focus()
+    async def action_options(self) -> None:
+        self.prompt.option_picker.open()
 
     def refresh_block_cursor(self) -> None:
         if (cursor_block := self.cursor_block_child) is not None:
