@@ -64,7 +64,9 @@ class OptionPicker(OptionList):
             self.option_id = None
             self._opened_from_list = False
             row = None
-        self._update_rows(row)
+        # An enter on its way is not a choice of the first value.
+        # In the list of options it only opens one.
+        self._update_rows(row, first=not self.has_focus or self.agent_option is None)
 
     def on_blur(self) -> None:
         self.option_id = None
@@ -90,12 +92,15 @@ class OptionPicker(OptionList):
         self._rows[row_id] = (option, value)
         return Option(row, id=row_id)
 
-    def _update_rows(self, highlight: tuple[str, str | None] | None = None) -> None:
+    def _update_rows(
+        self, highlight: tuple[str, str | None] | None = None, first: bool = True
+    ) -> None:
         """Update the rows.
 
         Args:
-            highlight: Ids of the option and value to highlight, or `None` for
-                the current value, or the first option.
+            highlight: Ids of the option and value to highlight. If there is no
+                such row, the current value is highlighted.
+            first: Highlight the first row if there is neither?
         """
         self._rows.clear()
         agent_option = self.agent_option
@@ -103,15 +108,20 @@ class OptionPicker(OptionList):
             rows = self._get_option_rows()
         else:
             rows = self._get_value_rows(agent_option)
-            highlight = highlight or (agent_option.id, agent_option.current)
         self.set_options(rows)
+        indexes: dict[tuple[str, str | None], int] = {}
         for index, row in enumerate(rows):
             if row.id is not None:
                 option, value = self._rows[row.id]
-                if (option.id, None if value is None else value.value) == highlight:
-                    self.highlighted = index
-                    return
-        self.action_first()
+                key = option.id, None if value is None else value.value
+                indexes.setdefault(key, index)
+        current = agent_option and (agent_option.id, agent_option.current)
+        for key in (highlight, current):
+            if key in indexes:
+                self.highlighted = indexes[key]
+                return
+        if first:
+            self.action_first()
 
     def _get_name(self, name: str, style: str = "") -> Content:
         return Content.styled(name, style).truncate(

@@ -245,7 +245,8 @@ class Columns:
                     strip_segments.extend(column[line_no])
                     if not last and gutter:
                         strip_segments.append(gutter)
-                strips.append(Strip(strip_segments, render_width))
+                strip = Strip(strip_segments)
+                strips.append(strip.adjust_cell_length(render_width, rich_style))
 
             row_strips.append(strips)
 
