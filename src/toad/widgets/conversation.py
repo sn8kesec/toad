@@ -57,7 +57,9 @@ from toad.widgets.question import Ask
 from toad.widgets.session_tabs import SessionsTabs
 from toad.widgets.terminal import Terminal
 from toad.widgets.throbber import Throbber
+from toad.widgets.turn_status import TurnStatus
 from toad.widgets.user_input import UserInput
+from toad.session_tracker import DEFAULT_TITLE
 from toad.shell import Shell, CurrentWorkingDirectoryChanged
 from toad.slash_command import SlashCommand
 from toad.protocol import BlockProtocol, MenuProtocol, ExpandProtocol
@@ -411,6 +413,7 @@ class Conversation(containers.Vertical):
     window = getters.query_one(Window)
     cursor = getters.query_one(Cursor)
     new_output = getters.query_one(NewOutput)
+    turn_status = getters.query_one(TurnStatus)
     prompt = getters.query_one(Prompt)
     app = getters.app(ToadApp)
 
@@ -445,6 +448,8 @@ class Conversation(containers.Vertical):
         self.agent_slash_commands: list[SlashCommand] = []
         self.terminals: dict[str, TerminalTool] = {}
         self._loading: Loading | None = None
+        self._has_turn_status = False
+        """Is the turn status shown for this turn, in place of `_loading`?"""
         self._agent_response: AgentResponse | None = None
         self._agent_thought: AgentThought | None = None
         self._agent_data = agent
@@ -584,9 +589,14 @@ class Conversation(containers.Vertical):
 
     def watch_turn(self, turn: str) -> None:
         if turn == "client":
+            self.turn_status.stop()
             self.post_message(messages.SessionUpdate(state="idle"))
         elif turn == "agent":
+            self.turn_status.start()
             self.post_message(messages.SessionUpdate(state="busy"))
+        self.turn_status.set_class(
+            turn == "agent" and self._has_turn_status, "-visible"
+        )
 
     @on(events.Key)
     async def on_key(self, event: events.Key):
@@ -609,6 +619,7 @@ class Conversation(containers.Vertical):
                 yield Contents(id="contents")
         yield Flash()
         yield NewOutput()
+        yield TurnStatus()
         yield Prompt(complete_callback=self.shell_complete).data_bind(
             project_path=Conversation.project_path,
             working_directory=Conversation.working_directory,
@@ -987,9 +998,13 @@ class Conversation(containers.Vertical):
                     return
                 await self.post(UserInput(text))
                 self.window.scroll_end(animate=False)
-                self._loading = await self.post(
-                    Loading("Please wait..."), loading=True
-                )
+                # A change of the setting is for the next turn
+                throbber = self.app.settings.get("ui.throbber", str)
+                self._has_turn_status = throbber == "status"
+                if not self._has_turn_status:
+                    self._loading = await self.post(
+                        Loading("Please wait..."), loading=True
+                    )
                 await asyncio.sleep(0)
             except BaseException:
                 # The prompt will not be sent, so the next one may be
@@ -1197,6 +1212,10 @@ class Conversation(containers.Vertical):
             # A late update does not bring back a call that was removed
             return
 
+        self.turn_status.update_tool(
+            tool_id, tool_call.get("title"), tool_call.get("status")
+        )
+
         if tool_call.get("status", None) in (None, "completed"):
             self._agent_thought = None
             self._agent_response = None
@@ -1217,6 +1236,13 @@ class Conversation(containers.Vertical):
                     self.call_after_refresh(
                         self._block_updated, existing_tool_call
                     )
+
+    @on(acp_messages.SessionTitle)
+    @guarded
+    async def on_acp_session_title(self, message: acp_messages.SessionTitle):
+        message.stop()
+        if self.agent is not None and await self.agent.set_session_title(message.title):
+            self.post_message(messages.SessionUpdate(name=message.title or DEFAULT_TITLE))
 
     @on(acp_messages.AvailableCommandsUpdate)
     @guarded
@@ -1443,6 +1469,11 @@ class Conversation(containers.Vertical):
             await self.prompt_history.open()
             self.prompt_history_index += message.direction
 
+    def _update_asking(self) -> None:
+        # The line is gone when the screen closes
+        with suppress(NoMatches):
+            self.turn_status.asking = bool(self._open_permissions)
+
     def request_permissions(
         self,
         result_future: Future[Answer | None],
@@ -1461,6 +1492,7 @@ class Conversation(containers.Vertical):
 
         def resolve(answer: Answer | None) -> None:
             self._open_permissions.discard(result_future)
+            self._update_asking()
             # The agent may have dropped the request, such as when it exits
             if not result_future.done():
                 result_future.set_result(answer)
@@ -1479,6 +1511,7 @@ class Conversation(containers.Vertical):
             return
 
         self._open_permissions.add(result_future)
+        self._update_asking()
 
         def watch(ask: Ask) -> None:
             """Remove the request if the agent drops it, such as when it exits."""
@@ -1486,6 +1519,7 @@ class Conversation(containers.Vertical):
             def dropped(future: Future[Answer | None]) -> None:
                 if future.cancelled():
                     self._open_permissions.discard(future)
+                    self._update_asking()
                     # From this widget's own task, as closing a screen requires
                     self.call_later(self._cancel_request, ask.id)
 
@@ -1738,9 +1772,7 @@ class Conversation(containers.Vertical):
                     self._session_pk,
                 )
                 await self.agent.start(self)
-                self.post_message(
-                    messages.SessionUpdate("New Session", self.agent_title)
-                )
+                self.post_message(messages.SessionUpdate(subtitle=self.agent_title))
 
             self.call_after_refresh(start_agent)
 
@@ -2176,11 +2208,13 @@ class Conversation(containers.Vertical):
         # ACP requires open requests to be answered as cancelled,
         # and so are those already on their way here
         self._cancelling = True
+        self.turn_status.stopping = True
         self.prompt.cancel_requests()
         try:
             cancelled = await agent.cancel()
         except Exception as error:
             self._cancelling = False
+            self.turn_status.stopping = False
             log.error(f"action_cancel failed: {error!r}")
             self.flash("Failed to cancel. Please wait.", style="error")
             return
@@ -2188,6 +2222,7 @@ class Conversation(containers.Vertical):
             self.flash("Stopping the turn…", style="success")
         else:
             self._cancelling = False
+            self.turn_status.stopping = False
             self.flash("Agent declined to cancel. Please wait.", style="error")
 
     def focus_prompt(self, reset_cursor: bool = True, scroll_end: bool = True) -> None:
@@ -2372,8 +2407,15 @@ class Conversation(containers.Vertical):
                 )
                 return True
             if self.agent is not None:
-                await self.agent.set_session_name(name)
+                stored = await self.agent.set_session_name(name)
                 self.post_message(messages.SessionUpdate(name=name))
+                if not stored:
+                    self.notify(
+                        "The name could not be stored, so it is not kept",
+                        title="/toad:rename",
+                        severity="error",
+                    )
+                    return True
                 self.flash(
                     Content.from_markup("Renamed session to [b]'$name'", name=name),
                     style="success",

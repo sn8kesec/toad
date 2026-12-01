@@ -2,8 +2,11 @@ from datetime import datetime, timezone
 import json
 from typing import cast, TypedDict
 from toad import paths
+from toad.session_tracker import DEFAULT_TITLE
 
 import aiosqlite
+
+from textual import log
 
 
 class Session(TypedDict):
@@ -118,29 +121,50 @@ class DB:
             return False
         return True
 
-    async def session_update_title(self, id: int, title: str) -> bool:
-        """Update the last used timestamp.
+    async def session_update_title(
+        self, id: int, title: str, *, from_user: bool
+    ) -> bool:
+        """Update the title. A title from the user is kept over those of the agent.
 
         Args:
             id: Session ID.
             title: New title.
+            from_user: Is the title from the user?
 
         Returns:
-            Boolenan that indicates success.
+            `True` if the title was updated, or `False` if the user named the session
+                or there was an error.
+        """
+        meta = "coalesce(nullif(meta_json, ''), '{}')"
+        # Titles of the agent were not stored before they were marked,
+        # so any other unmarked title is from the user
+        title_from = f"""
+            coalesce(
+                json_extract({meta}, '$.title_from'),
+                CASE title WHEN ? THEN 'agent' ELSE 'user' END
+            )
         """
         try:
             async with self.open() as db:
-                await db.execute(
-                    "UPDATE sessions SET title = ? WHERE id = ?",
+                cursor = await db.execute(
+                    f"""
+                    UPDATE sessions
+                    SET title = ?, meta_json = json_set({meta}, '$.title_from', ?)
+                    WHERE id = ? AND (? OR {title_from} = 'agent')
+                    """,
                     (
                         title,
+                        "user" if from_user else "agent",
                         id,
+                        from_user,
+                        DEFAULT_TITLE,
                     ),
                 )
                 await db.commit()
-        except aiosqlite.Error:
+                return cursor.rowcount > 0
+        except aiosqlite.Error as error:
+            log.error(f"session_update_title failed: {error!r}")
             return False
-        return True
 
     async def session_get(self, id: int) -> Session | None:
         """Get a sesison from its ID (PK).

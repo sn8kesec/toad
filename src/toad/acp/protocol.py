@@ -322,6 +322,12 @@ class ConfigOptionUpdate(SchemaDict, total=False, extra_items=Any):
     sessionUpdate: Required[Literal["config_option_update"]]
 
 
+class SessionInfoUpdate(SchemaDict, total=False, extra_items=Any):
+    sessionUpdate: Required[Literal["session_info_update"]]
+    # Missing for no change, or `None` for no title
+    title: str | None
+
+
 class UsageUpdate(SchemaDict, total=False, extra_items=object):
     sessionUpdate: Required[Literal["usage_update"]]
     used: Required[int]
@@ -339,6 +345,7 @@ type SessionUpdate = (
     | AvailableCommandsUpdate
     | CurrentModeUpdate
     | ConfigOptionUpdate
+    | SessionInfoUpdate
     | UsageUpdate
 )
 

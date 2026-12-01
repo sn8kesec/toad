@@ -63,12 +63,28 @@ class AgentBase(ABC):
         """
         return False
 
-    async def set_session_name(self, name: str) -> None:
+    async def set_session_name(self, name: str) -> bool:
         """Set the session name.
 
         Args:
             name: New name for the session.
+
+        Returns:
+            `True` if the name was stored, or there is no record to store it in.
         """
+        return True
+
+    async def set_session_title(self, title: str) -> bool:
+        """Set the session title from the agent.
+
+        Args:
+            title: New title, which may be empty.
+
+        Returns:
+            `True` if the title was set, or `False` if the user named the session
+                or it could not be stored.
+        """
+        return False
 
     def get_info(self) -> Content:
         return Content("")

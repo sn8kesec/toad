@@ -33,7 +33,8 @@ from toad import atomic
 from toad.log_writer import LogWriter
 from toad.stall_watchdog import StallWatchdog
 from toad.ui_tokens import get_tokens
-from toad.session_tracker import SessionTracker, SessionDetails
+from toad.session_tracker import DEFAULT_TITLE, SessionTracker, SessionDetails
+from toad.single_line import single_line
 
 if TYPE_CHECKING:
     from toad.screens.main import MainScreen
@@ -664,9 +665,9 @@ class ToadApp(App, inherit_bindings=False):
         self.settings.set_all()
 
     async def new_session_screen(
-        self, get_screen: Callable[[], Screen]
+        self, get_screen: Callable[[], Screen], title: str = DEFAULT_TITLE
     ) -> SessionDetails:
-        session_details = self._session_tracker.new_session()
+        session_details = self._session_tracker.new_session(title)
         self.update_show_sessions()
         self.session_update_signal.publish((session_details.mode_name, session_details))
 
@@ -881,10 +882,12 @@ class ToadApp(App, inherit_bindings=False):
         from toad.agents import read_agents
 
         agent: Agent | None = None
+        title = DEFAULT_TITLE
         if session_pk is not None:
             db = DB()
             session = await db.session_get(session_pk)
             if session is not None:
+                title = single_line(session["title"]).strip() or DEFAULT_TITLE
                 meta = json.loads(session["meta_json"])
                 if agent_data := meta.get("agent_data"):
                     agent = agent_data
@@ -913,4 +916,4 @@ class ToadApp(App, inherit_bindings=False):
 
             return screen
 
-        await self.new_session_screen(get_screen)
+        await self.new_session_screen(get_screen, title)

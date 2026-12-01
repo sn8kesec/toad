@@ -115,11 +115,12 @@ SCHEMA: list[SchemaDict] = [
             },
             {
                 "key": "throbber",
-                "title": "Thinking animation",
-                "help": "Animation to show while waiting for the agent to respond",
+                "title": "Thinking indicator",
+                "help": "Show what the agent is doing in a line above the prompt, or an animation while waiting for the agent to respond",
                 "type": "choices",
-                "default": "quotes",
+                "default": "status",
                 "choices": [
+                    ("Status line", "status"),
                     ("Pulse", "pulse"),
                     ("Quotes", "quotes"),
                 ],

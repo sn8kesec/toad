@@ -42,8 +42,10 @@ from toad.answer import Answer
 from toad.display_path import visible
 from toad.single_line import single_line
 from toad.log_writer import LogWriter, remove_old_logs
+from toad.session_tracker import DEFAULT_TITLE
 
 PROTOCOL_VERSION = 1
+MAX_TITLE_LENGTH = 200
 MAX_LINE_BYTES = 10 * 1024 * 1024
 STOP_TIMEOUT_SECONDS = 2.0
 CLOSED_OUTPUT_TIMEOUT_SECONDS = 5.0
@@ -325,6 +327,11 @@ class Agent(AgentBase):
         self._mode_updates = 0
         """Number of updates to the session mode that the agent has sent"""
         self._option_lock = asyncio.Lock()
+        self._title: str | None = None
+        """Latest title from the agent or the user"""
+        self._named = False
+        """Did the user name the session, since it was opened?"""
+        self._title_lock = asyncio.Lock()
         self._message_target: MessagePump | None = None
 
         self._terminal_count: int = 0
@@ -603,6 +610,13 @@ class Agent(AgentBase):
                 "configOptions": config_options,
             }:
                 self._replace_config_options(config_options)
+
+            case {"sessionUpdate": "session_info_update", "title": str() | None as title}:
+                self.post_message(
+                    messages.SessionTitle(
+                        single_line(title or "").strip()[:MAX_TITLE_LENGTH].strip()
+                    )
+                )
 
             case {"sessionUpdate": "usage_update", "used": used, "size": size}:
                 match update.get("cost"):
@@ -1469,9 +1483,8 @@ class Agent(AgentBase):
 
         if self.supports_load_session:
             db = DB()
-            session_name = "New Session"
             self.session_pk = await db.session_new(
-                session_name,
+                DEFAULT_TITLE,
                 self._agent_data["name"],
                 self._agent_data["identity"],
                 self.session_id,
@@ -1481,6 +1494,8 @@ class Agent(AgentBase):
                     "agent_data": self._agent_data,
                 },
             )
+            # A title may have come while the record was made
+            await self._store_title()
 
     async def acp_load_session(self) -> None:
         assert self.session_id is not None, "Session id must be set"
@@ -1649,11 +1664,26 @@ class Agent(AgentBase):
         if not self._replace_config_options(config_options):
             raise OptionError("The agent did not confirm the change")
 
-    async def set_session_name(self, name: str) -> None:
-        if self.session_pk is None:
-            return
-        db = DB()
-        await db.session_update_title(self.session_pk, name)
+    async def set_session_name(self, name: str) -> bool:
+        self._title = name
+        self._named = True
+        return await self._store_title()
+
+    async def set_session_title(self, title: str) -> bool:
+        if self._named:
+            return False
+        self._title = title or DEFAULT_TITLE
+        # The user may name the session while it is stored
+        return await self._store_title() and not self._named
+
+    async def _store_title(self) -> bool:
+        """Store the latest title, if the session has a record yet."""
+        async with self._title_lock:
+            if self._title is None or self.session_pk is None:
+                return True
+            return await DB().session_update_title(
+                self.session_pk, self._title, from_user=self._named
+            )
 
     async def acp_session_cancel(self) -> bool:
         with self.request():

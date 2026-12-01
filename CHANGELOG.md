@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Style tweak for compact prompt
 - Fix for overly wide question text
+- Show the running tool and the time of the turn in a line above the prompt; quotes remain a setting
+- Name a session by the title from the agent, unless it was renamed
 - Show the agent's model and effort, and change any option of the agent with ctrl+o
 - The approval card for an edit shows the files again, and does not cover the prompt
 - A completed tool call whose output is text is no longer shown as pending
