@@ -128,9 +128,20 @@ def test_a_removed_project_types_nothing(project):
 # --- Shell commands with no output ------------------------------------------------
 
 
+async def ignores_interrupt(pilot, shell: Shell, command: str) -> None:
+    """A command that goes on after an interrupt gets the next one too."""
+    await shell.send(command, 80, 24)
+    await pilot.pause(0.5)
+    for _ in range(3):
+        assert shell.is_command_running
+        await pilot.press("ctrl+c")
+        await pilot.pause(0.5)
+    await wait_for(pilot, lambda: not shell.is_command_running)
+
+
 @pytest.mark.parametrize("start", ["PS1=", "sleep 1; PS1="])
 def test_command_of_a_real_shell(project, monkeypatch, start):
-    """A background job is not a command that Ctrl+C would stop."""
+    """Ctrl+C is for a command while it runs in the foreground, and not after."""
     monkeypatch.setattr(
         asyncio, "create_subprocess_shell", _REAL_CREATE_SUBPROCESS_SHELL
     )
@@ -145,10 +156,17 @@ def test_command_of_a_real_shell(project, monkeypatch, start):
         notices: list[str] = []
         pilot.app.notify = lambda message, **kwargs: notices.append(message)
         try:
-            # With no wait for the start of the shell
-            await shell.send("true", 80, 24)
-            assert shell.is_command_running
-            await wait_for(pilot, lambda: not shell.is_command_running)
+            ignore = "sh -c 'trap : INT; sleep 1; sleep 1; sleep 30'"
+            if start == "PS1=":
+                # The first command of a shell that has started
+                await wait_for(pilot, lambda: shell._idle_group is not None)
+                assert not shell.is_command_running
+                await ignores_interrupt(pilot, shell, ignore)
+            else:
+                # With no wait for the start of the shell
+                await shell.send("true", 80, 24)
+                assert shell.is_command_running
+                await wait_for(pilot, lambda: not shell.is_command_running)
             # An external command, one that the shell itself runs, and one with output
             for command in ("sleep 30", "read answer", "echo out; sleep 30"):
                 await shell.send(command, 80, 24)
@@ -164,13 +182,12 @@ def test_command_of_a_real_shell(project, monkeypatch, start):
                 notices.clear()
                 # The next one must not quit
                 pilot.app.last_ctrl_c_time = -60.0
-            # A command that ignores the interrupt gets the next one too
-            await shell.send("sh -c 'trap : INT; sleep 1; sleep 1; sleep 30'", 80, 24)
-            await pilot.pause(0.5)
-            for _ in range(3):
-                await pilot.press("ctrl+c")
-                await pilot.pause(0.5)
+            await ignores_interrupt(pilot, shell, ignore)
             assert notices == []
+            # The key was typed in the terminal
+            await shell.send("sleep 30", 80, 24)
+            await pilot.pause(0.5)
+            await shell.write("\x03")
             await wait_for(pilot, lambda: not shell.is_command_running)
             await shell.send("sleep 30 & echo $! > job.pid", 80, 24)
             await wait_for(pilot, (project / "job.pid").exists)

@@ -25,6 +25,10 @@ if TYPE_CHECKING:
 
 IS_MACOS = platform.system() == "Darwin"
 
+REPORT_START = "\x1b]2025;"
+REPORT_COMMAND = r'printf "\033]2025;$(pwd);\033\\"'
+"""Reports the end of a command. POSIX has no `\\e`."""
+
 
 def resize_pty(fd, cols, rows):
     """Resize the pseudo-terminal"""
@@ -88,7 +92,7 @@ class Shell:
         self._interrupted = False
         """Was that command interrupted? It may not report its end."""
         self._idle_group: int | None = None
-        """Foreground process group at the end of a command"""
+        """Foreground process group when the shell last waited for a command"""
 
     @property
     def is_finished(self) -> bool:
@@ -137,7 +141,7 @@ class Shell:
         """Is there a command to interrupt? A background job does not count."""
         if not self._command_sent or not self._interrupted:
             return self._command_sent
-        # It may have ignored the interrupt
+        # It may have ignored the interrupt, or have ended with no report
         group = self._get_foreground_group()
         if group is None or self._idle_group is None:
             return False
@@ -163,7 +167,7 @@ class Shell:
 
         self._command_sent = True
         self._interrupted = False
-        get_pwd_command = f"{command};" + r'printf "\e]2025;$(pwd);\e\\"' + "\n"
+        get_pwd_command = f"{command};" + REPORT_COMMAND + "\n"
         await self.write(get_pwd_command, hide_echo=True)
 
     async def send_input(self, text: str, paste: bool = False) -> None:
@@ -194,7 +198,6 @@ class Shell:
 
     async def interrupt(self) -> None:
         """Interrupt the running command."""
-        self._interrupted = True
         await self.write(b"\x03")
 
     def update_size(self, width: int, height: int) -> None:
@@ -216,6 +219,9 @@ class Shell:
             return 0
         text_bytes = text.encode("utf-8", "ignore") if isinstance(text, str) else text
 
+        if b"\x03" in text_bytes:
+            # An interrupted command may not report its end
+            self._interrupted = True
         if hide_echo:
             for line in text_bytes.split(b"\n"):
                 if line:
@@ -302,6 +308,13 @@ class Shell:
                     shell_start, hide_echo=False, hide_output=self.hide_start
                 )
 
+            # An empty directory, as this is not the end of a command
+            await self.write(
+                REPORT_COMMAND.replace("$(pwd)", "") + "\n",
+                hide_echo=True,
+                hide_output=self.hide_start,
+            )
+
             unicode_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
 
             while True:
@@ -325,6 +338,9 @@ class Shell:
                         self._hide_echo.discard(string_bytes)
 
                 if line := unicode_decoder.decode(data, final=not data):
+                    if REPORT_START in line and not self._command_sent:
+                        # The shell has started, and waits for a command
+                        self._idle_group = self._get_foreground_group()
                     if self.terminal is None or self.terminal.is_finalized:
                         previous_state = (
                             None if self.terminal is None else self.terminal.state
