@@ -117,6 +117,39 @@ class Shell:
         """
         return await asyncio.to_thread(self._is_busy)
 
+    def _is_interruptible(self, has_terminal: bool) -> bool:
+        """Is there a command to interrupt?
+
+        Called from a thread by `is_interruptible`.
+        """
+        if self.master is None or self._pid is None:
+            return has_terminal
+        import psutil
+
+        try:
+            shell = psutil.Process(self._pid)
+            if shell.cmdline()[:2] == ["/bin/sh", "-c"]:
+                # The setting is more than a name, so this shell runs the shell
+                shell = shell.children()[0]
+            foreground = os.tcgetpgrp(self.master)
+            if foreground > 0 and foreground != os.getpgid(shell.pid):
+                return True
+            # A shell that reads a line edits it itself, and not the terminal.
+            # If not, it may run a command of its own.
+            is_canonical = bool(termios.tcgetattr(self.master)[3] & termios.ICANON)
+            return has_terminal and is_canonical
+        except (psutil.Error, OSError, IndexError, termios.error):
+            return has_terminal
+
+    async def is_interruptible(self, has_terminal: bool) -> bool:
+        """Is there a command to interrupt? A job in the background does not count.
+
+        Args:
+            has_terminal: Is a terminal on display? A command that prints nothing
+                has none, and one may stay when its command was interrupted.
+        """
+        return await asyncio.to_thread(self._is_interruptible, has_terminal)
+
     async def wait_for_ready(self) -> None:
         await self._ready_event.wait()
 
