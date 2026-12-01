@@ -406,21 +406,31 @@ def test_failed_label_has_priority_on_narrow_rows(project, width, expanded):
     drive(make_app(project, mode=None), steps)
 
 
-def test_thought_scrolls_and_maximizes(project):
+def test_thought_is_shown_in_full_and_maximizes(project):
     async def steps(pilot) -> None:
         app = pilot.app
         conversation = app.screen.conversation
         thought = await conversation.post(AgentThought("\n\n".join("abcdefghijkl")))
-        await pilot.pause(0.2)
-        assert thought.region.height == 9
-        assert thought.max_scroll_y > 0
-        thought.focus()
-        await wait_for(pilot, lambda: thought.has_focus)
-        await pilot.press("home")
-        # The scroll is animated, and takes longer on a loaded machine
-        await wait_for(pilot, lambda: thought.scroll_offset.y == 0)
+        # All of it is shown, so the mouse wheel scrolls the conversation
+        await wait_for(pilot, lambda: thought.size.height >= 23)
+        assert thought.max_scroll_y == 0 and not thought.allow_vertical_scroll
+        for _ in range(3):
+            await thought.append_fragment("\n\nmore")
+        await wait_for(pilot, lambda: thought.size.height >= 29)
         app.screen.maximize(thought)
-        await wait_for(pilot, lambda: thought.region.height > 20)
+        await wait_for(pilot, lambda: thought.is_maximized)
+        await thought.append_fragment("\n\nmore" * 30)
+        await wait_for(pilot, lambda: thought.max_scroll_y > 0)
+        await thought.append_fragment("\n\nlast")
+        await wait_for(pilot, lambda: "last" in screen_text(app))
+        app.screen.minimize()
+        await wait_for(pilot, lambda: not thought.is_maximized)
+        await pilot.pause(0.3)
+        assert thought.scroll_y == 0 and thought.max_scroll_y == 0
+        height = thought.size.height
+        await thought.append_fragment("\n\nafter")
+        await wait_for(pilot, lambda: thought.size.height == height + 2)
+        assert thought.scroll_y == 0 and not thought.is_anchored
 
     drive(make_app(project, mode=None), steps)
 
@@ -728,6 +738,188 @@ def test_clear_keeps_the_block_being_read_in_place(project):
         assert blocks[2].region.y == top
 
     drive(make_app(project, mode=None), steps, (80, 24))
+
+
+async def fill(pilot, conversation, count: int = 60) -> AgentResponse:
+    """Post a block taller than the window."""
+    response = await conversation.post(
+        AgentResponse("\n\n".join(f"line {no}" for no in range(count)))
+    )
+    window = conversation.window
+    await wait_for(pilot, lambda: window.max_scroll_y > 0)
+    await pilot.pause(0.2)
+    return response
+
+
+async def scroll_up(pilot, window) -> int:
+    await wait_for(pilot, lambda: window.scroll_y == window.max_scroll_y)
+    top = int(window.max_scroll_y) - 10
+    window.scroll_to(y=top, animate=False)
+    await wait_for(pilot, lambda: window.scroll_y == top)
+    return top
+
+
+def test_new_output_is_counted_for_a_reader(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        window, new_output = conversation.window, conversation.new_output
+        await fill(pilot, conversation)
+        assert not new_output.display
+        top = await scroll_up(pilot, window)
+        await pilot.pause(0.2)
+        assert not new_output.display
+        for count in (1, 2):
+            await conversation.post(Note("note"))
+            await wait_for(pilot, lambda: f"↓ {count} new" in screen_text(pilot.app))
+        assert window.scroll_y == top
+        # A block that is not shown is not counted
+        pilot.app.settings.set("agent.thoughts", False)
+        await conversation.post(AgentThought("hidden"))
+        await pilot.pause(0.2)
+        assert new_output.count == 2
+        await pilot.click(new_output)
+        await wait_for(pilot, lambda: window.scroll_y == window.max_scroll_y)
+        await wait_for(pilot, lambda: not new_output.display)
+        await fill(pilot, conversation)
+        await wait_for(pilot, lambda: window.scroll_y == window.max_scroll_y)
+        assert not new_output.display
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_end_returns_to_new_output(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        window, new_output = conversation.window, conversation.new_output
+        await fill(pilot, conversation)
+        await scroll_up(pilot, window)
+        await conversation.post(Note("note"))
+        await wait_for(pilot, lambda: new_output.display)
+        window.focus()
+        await pilot.press("end")
+        await wait_for(pilot, lambda: window.scroll_y == window.max_scroll_y)
+        await wait_for(pilot, lambda: not new_output.display)
+        # Scrolling to the end does the same
+        await scroll_up(pilot, window)
+        await conversation.post(Note("note"))
+        await wait_for(pilot, lambda: new_output.display)
+        assert new_output.count == 1
+        await pilot.pause(0.2)
+        window.scroll_to(y=window.max_scroll_y, animate=False)
+        await wait_for(pilot, lambda: not new_output.display)
+        await fill(pilot, conversation)
+        await wait_for(pilot, lambda: window.scroll_y == window.max_scroll_y)
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_a_growing_block_is_new_output(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        window, new_output = conversation.window, conversation.new_output
+        await conversation.post_agent_response("\n\n".join(map(str, range(60))))
+        await wait_for(pilot, lambda: window.max_scroll_y > 0)
+        top = await scroll_up(pilot, window)
+        await conversation.post_agent_response("\n\nmore" * 5)
+        await wait_for(pilot, lambda: "↓ new output" in screen_text(pilot.app))
+        assert window.scroll_y == top
+        assert await conversation.slash_command("/toad:clear")
+        await wait_for(pilot, lambda: not new_output.display)
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_output_does_not_move_the_block_cursor(project):
+    """Even for the last block, with the end of the conversation in view."""
+
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        window = conversation.window
+        await fill(pilot, conversation)
+        block = await conversation.post(Note("note"))
+        await wait_for(pilot, lambda: window.scroll_y == window.max_scroll_y)
+        await pilot.press("alt+up")
+        await wait_for(pilot, lambda: conversation.cursor_block is block)
+        await pilot.pause(0.3)
+        top = block.region.y
+        for _ in range(3):
+            await conversation.post(Note("more\n" * 10))
+        await pilot.pause(0.3)
+        assert block.region.y == top
+        assert conversation.new_output.count == 3
+        # Leaving the cursor at the end follows again
+        for _ in range(4):
+            await pilot.press("alt+down")
+        await wait_for(pilot, lambda: conversation.cursor_offset == -1)
+        await wait_for(pilot, lambda: window.scroll_y == window.max_scroll_y)
+        assert not conversation.new_output.display
+        await fill(pilot, conversation)
+        await wait_for(pilot, lambda: window.scroll_y == window.max_scroll_y)
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_block_cursor_cleared_at_the_end_follows_again(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        window = conversation.window
+        await fill(pilot, conversation)
+        await conversation.post(Note("note"))
+        await pilot.press("alt+up")
+        await wait_for(pilot, lambda: conversation.cursor_offset != -1)
+        await pilot.pause(0.3)
+        window.scroll_to(y=window.max_scroll_y, animate=False)
+        await pilot.pause(0.2)
+        assert window._anchor_released
+        conversation.cursor_offset = -1
+        await wait_for(pilot, lambda: not window._anchor_released)
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_leaving_a_terminal_does_not_move_a_reader(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        window = conversation.window
+        await fill(pilot, conversation)
+        top = await scroll_up(pilot, window)
+        conversation._leave_terminal()
+        await pilot.pause(0.5)
+        assert window.scroll_y == top
+        assert conversation.prompt.prompt_text_area.has_focus
+        window.anchor()
+        conversation._leave_terminal()
+        await wait_for(pilot, lambda: window.scroll_y == window.max_scroll_y)
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_late_update_does_not_bring_back_a_removed_call(project):
+    from toad.widgets.tool_call import ToolCall
+
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+
+        def calls() -> list[ToolCall]:
+            return list(conversation.contents.query_children(ToolCall))
+
+        data = {"toolCallId": "call", "title": "Edit", "status": "completed"}
+        conversation.post_message(acp_messages.ToolCall(data))
+        await wait_for(pilot, lambda: len(calls()) == 1)
+        assert await conversation.slash_command("/toad:clear")
+        await wait_for(pilot, lambda: not calls())
+        update = {**data, "sessionUpdate": "tool_call_update"}
+        conversation.post_message(acp_messages.ToolCallUpdate(data, update))
+        await pilot.pause(0.3)
+        assert not calls()
+        # A new call may use the same id
+        conversation.post_message(acp_messages.ToolCall(data))
+        await wait_for(pilot, lambda: len(calls()) == 1)
+        other = {**data, "toolCallId": "first seen in an update"}
+        conversation.post_message(acp_messages.ToolCallUpdate(other, update))
+        await wait_for(pilot, lambda: len(calls()) == 2)
+
+    drive(make_app(project, mode=None), steps)
 
 
 def test_automatic_expand_follows_the_status(project):

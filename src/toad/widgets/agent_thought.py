@@ -36,9 +36,6 @@ class AgentThought(Markdown, can_focus=True):
     def watch_loading(self, loading: bool) -> None:
         self.set_class(loading, "-loading")
 
-    def on_mount(self) -> None:
-        self.scroll_end()
-
     @property
     def stream(self) -> MarkdownStream:
         if self._stream is None:
@@ -48,4 +45,6 @@ class AgentThought(Markdown, can_focus=True):
     async def append_fragment(self, fragment: str) -> None:
         self.loading = False
         await self.stream.write(fragment)
-        self.scroll_end()
+        # Only a maximized thought scrolls
+        if self.is_anchored != self.is_maximized:
+            self.anchor(self.is_maximized)
