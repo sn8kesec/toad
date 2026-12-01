@@ -914,6 +914,11 @@ def test_an_expanded_tool_call_out_of_view_is_new_output(project):
         conversation.post_message(acp_messages.ToolCall(data(1)))
         await pilot.pause(0.3)
         await scroll_up(pilot, window)
+        window.scroll_to(y=0, animate=False)
+        # A change of status only is not output
+        update = data(1, "completed")
+        conversation.post_message(acp_messages.ToolCallUpdate(update, update))
+        await pilot.pause(0.5)
         assert not new_output.display
         update = data(20)
         conversation.post_message(acp_messages.ToolCallUpdate(update, update))

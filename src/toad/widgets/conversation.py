@@ -1219,8 +1219,10 @@ class Conversation(containers.Vertical):
             await self.post(ToolCall(tool_call, id=message.tool_id), new_block=True)
         else:
             if existing_tool_call is not None:
+                previous = existing_tool_call.tool_call or {}
+                changed = previous.get("content") != tool_call.get("content")
                 await existing_tool_call.update_tool_call(tool_call)
-                if existing_tool_call.expanded and tool_call.get("content"):
+                if existing_tool_call.expanded and changed:
                     self.call_after_refresh(
                         self._block_updated, existing_tool_call
                     )
