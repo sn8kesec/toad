@@ -65,6 +65,9 @@ class AgentThought(Markdown, can_focus=True):
             if self.is_collapsed and (summary := self.summary):
                 title = Content.assemble(title, "  ", Content(summary).stylize("not bold"))
         self.border_title = title
+        # The stream layout keeps the place of a widget that does not ask for another,
+        # so ask again when the styles have changed
+        self.call_after_refresh(self.refresh, layout=True)
 
     def watch_finished(self) -> None:
         self._update_collapsed()

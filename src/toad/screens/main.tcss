@@ -174,8 +174,8 @@ Conversation {
         overflow-y: hidden;
 
         &.-collapsed {
-            # The title
-            height: 1;
+            # The title. A stream layout knows no height but these.
+            max-height: 1;
             min-height: 1;
             &>* {
                 display: none;
@@ -183,7 +183,6 @@ Conversation {
         }
 
         &.-maximized {
-            height: auto;
             overflow-y: auto;
             max-height: 100h;
             margin: 1 2;
