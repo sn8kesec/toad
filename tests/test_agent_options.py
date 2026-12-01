@@ -93,6 +93,7 @@ def test_grouped_values():
         {**select("x", "a", "a"), "options": "a"},
         {**select("x", "a", "a"), "type": "boolean", "currentValue": True},
         {**select("x", "a", "a"), "type": "slider"},
+        select("session/set_mode", "a", "a"),
     ],
 )
 def test_an_option_that_is_not_known_does_not_lose_the_others(bad):
@@ -280,7 +281,7 @@ def test_update_of_other_options_during_a_set_of_the_mode(tmp_path):
 def test_option_that_is_gone_after_a_set(tmp_path):
     agent = make_agent(tmp_path, Recorder())
     agent._set_session_options({"configOptions": [MODEL]})
-    with pytest.raises(OptionError, match="no longer offers Model"):
+    with pytest.raises(OptionError, match="Model is not confirmed"):
         answer_call(agent, "sonnet", {"configOptions": []})
     assert agent.options == []
 
@@ -585,7 +586,10 @@ def test_highlighted_value_is_withdrawn(project, current, expected):
         await pilot.press("up")
         a, b, c, d = mode["options"]
         changed = {**mode, "currentValue": current, "options": [a, c, d]}
-        picker.agent_options = parse_options([changed])
+        # A second update finds nothing highlighted, if the first withdrew it
+        for option in (changed, {**changed, "name": "Other"}):
+            picker.agent_options = parse_options([option])
+            assert picker.highlighted == (1 if current == "c" else None)
         # Enter is not a choice of a value the user was not on
         await pilot.press("enter")
         await pilot.pause(0.2)

@@ -1616,7 +1616,9 @@ class Agent(AgentBase):
         for new_option in self.options:
             if new_option.id == option.id:
                 return new_option
-        raise OptionError(f"The agent no longer offers {option.name}")
+        raise OptionError(
+            f"The agent changed its options, so {option.name} is not confirmed"
+        )
 
     async def _set_option_mode(self, mode_id: str) -> None:
         updates = self._mode_updates

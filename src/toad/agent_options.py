@@ -8,7 +8,7 @@ from typing import Iterable, Iterator
 from toad.single_line import single_line
 
 SESSION_MODE_ID = "session/set_mode"
-"""Id of the option made from session modes."""
+"""Id of the option made from session modes, which no other option has."""
 MODE_CATEGORY = "mode"
 MODEL_CATEGORY = "model"
 EFFORT_CATEGORY = "thought_level"
@@ -90,7 +90,11 @@ def parse_options(items: object) -> list[AgentOption] | None:
         match item:
             case {"id": str() as id, "currentValue": str() as current}:
                 values = tuple(_parse_values(item.get("options")))
-                if values and item.get("type", "select") == "select":
+                if (
+                    values
+                    and item.get("type", "select") == "select"
+                    and id != SESSION_MODE_ID
+                ):
                     options[id] = AgentOption(
                         id,
                         _text(item, "name") or single_line(id),
