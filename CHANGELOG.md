@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Style tweak for compact prompt
 - Fix for overly wide question text
 - Show the agent's model and effort, and change any option of the agent with ctrl+o
+- Edits are expanded by default, and show how many lines they add and remove; "Tool call expand" in settings has the earlier choices
+- A running command shows its last three lines and its time, and a finished one how long it took and how many lines it printed
+- Titles of tool calls are one line with paths relative to the project, and a call with no result shows – at the end of the turn
+- A selection is copied with a flash, and not a notification
 - The approval card for an edit shows the files again, and does not cover the prompt
 - A completed tool call whose output is text is no longer shown as pending
 - A project directory that is removed no longer types paths into the prompt
