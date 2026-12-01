@@ -264,13 +264,7 @@ class ContentsGrid(containers.Grid):
 
 
 class CursorContainer(containers.Vertical):
-    def render_lines(self, crop: Region) -> list[Strip]:
-        rich_style = self.visual_style.rich_style
-        strips = [Strip([Segment("▌", rich_style)], cell_length=1)] * crop.height
-        if crop.y == 0 and strips:
-            strips[0] = Strip([Segment(" ", rich_style)], cell_length=1)
-
-        return strips
+    BLANK = True
 
 
 class Window(containers.VerticalScroll):
@@ -451,7 +445,7 @@ class Conversation(containers.Vertical):
         self._has_turn_status = False
         """Is the turn status shown for this turn, in place of `_loading`?"""
         self._agent_response: AgentResponse | None = None
-        self._agent_thought: AgentThought | None = None
+        self._current_thought: AgentThought | None = None
         self._agent_data = agent
         self._agent_session_id = agent_session_id
         self._session_pk = session_pk
@@ -488,6 +482,17 @@ class Conversation(containers.Vertical):
         """Has a prompt been accepted that the agent has not finished with?"""
         self._reported_errors: set[tuple[str, str]] = set()
         """Unexpected errors already shown, so each is shown once."""
+
+    @property
+    def _agent_thought(self) -> AgentThought | None:
+        """The thought that the agent adds to, which is finished when it is replaced."""
+        return self._current_thought
+
+    @_agent_thought.setter
+    def _agent_thought(self, thought: AgentThought | None) -> None:
+        if (current := self._current_thought) is not None and current is not thought:
+            current.finished = True
+        self._current_thought = thought
 
     def update_title(self) -> None:
         """Update the screen title."""

@@ -351,12 +351,12 @@ def test_thought_keeps_its_geometry_when_focused(project):
         await pilot.pause(0.1)
         assert [line.strip() for line in lines(thought)] == ["Thought", "[b]Checking[/]"]
         assert response.region.y - thought.region.bottom == 1
-        before = thought.region, thought.content_region, thought.styles.border_left
+        before = thought.region, thought.content_region, thought.styles.border_title_color
         thought.focus()
         await pilot.pause(0.1)
         assert (thought.region, thought.content_region) == before[:2]
         # Focus is visible
-        assert thought.styles.border_left != before[2]
+        assert thought.styles.border_title_color != before[2]
 
     drive(make_app(project, mode=None), steps)
 
@@ -1349,9 +1349,9 @@ def test_text_selection(project):
         await pilot.pause(0.2)
         # Drag from the second letter of the thought to the second of the response,
         # which is not included
-        await pilot.mouse_down(thought, offset=(4, 1))
-        await pilot.hover(response, offset=(1, 0))
-        await pilot.mouse_up(response, offset=(1, 0))
+        await pilot.mouse_down(thought, offset=(2, 1))
+        await pilot.hover(response, offset=(2, 0))
+        await pilot.mouse_up(response, offset=(2, 0))
         await pilot.pause(0.1)
         selected = app.screen.get_selected_text()
         assert selected.split() == ["hecking", "D"]
