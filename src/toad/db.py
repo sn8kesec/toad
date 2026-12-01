@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 import json
 from typing import cast, TypedDict
 from toad import paths
+from toad.session_tracker import DEFAULT_TITLE
 
 import aiosqlite
 
@@ -119,40 +120,48 @@ class DB:
         return True
 
     async def session_update_title(
-        self, id: int, title: str, renamed: bool = False
+        self, id: int, title: str, *, from_user: bool
     ) -> bool:
-        """Update the title.
+        """Update the title. A title from the user is kept over those of the agent.
 
         Args:
             id: Session ID.
             title: New title.
-            renamed: Is the title from the user? It is kept over titles of the agent.
+            from_user: Is the title from the user?
 
         Returns:
-            Boolenan that indicates success.
+            `True` if the title was updated, or `False` if the user named the session
+                or there was an error.
+        """
+        meta = "coalesce(nullif(meta_json, ''), '{}')"
+        # Titles of the agent were not stored before they were marked,
+        # so any other unmarked title is from the user
+        title_from = f"""
+            coalesce(
+                json_extract({meta}, '$.title_from'),
+                CASE title WHEN ? THEN 'agent' ELSE 'user' END
+            )
         """
         try:
             async with self.open() as db:
-                await db.execute(
-                    "UPDATE sessions SET title = ? WHERE id = ?",
+                cursor = await db.execute(
+                    f"""
+                    UPDATE sessions
+                    SET title = ?, meta_json = json_set({meta}, '$.title_from', ?)
+                    WHERE id = ? AND (? OR {title_from} = 'agent')
+                    """,
                     (
                         title,
+                        "user" if from_user else "agent",
                         id,
+                        from_user,
+                        DEFAULT_TITLE,
                     ),
                 )
-                if renamed:
-                    await db.execute(
-                        """
-                        UPDATE sessions SET meta_json =
-                        json_set(coalesce(meta_json, '{}'), '$.renamed', json('true'))
-                        WHERE id = ?
-                        """,
-                        (id,),
-                )
                 await db.commit()
+                return cursor.rowcount > 0
         except aiosqlite.Error:
             return False
-        return True
 
     async def session_get(self, id: int) -> Session | None:
         """Get a sesison from its ID (PK).

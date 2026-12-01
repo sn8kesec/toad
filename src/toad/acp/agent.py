@@ -327,8 +327,11 @@ class Agent(AgentBase):
         self._option_updates = 0
         """Number of updates to the options that the agent has sent"""
         self._option_lock = asyncio.Lock()
-        self._renamed = False
-        """Did the user name the session?"""
+        self._title: str | None = None
+        """Latest title from the agent or the user"""
+        self._named = False
+        """Did the user name the session, since it was opened?"""
+        self._title_lock = asyncio.Lock()
         self._message_target: MessagePump | None = None
 
         self._terminal_count: int = 0
@@ -612,7 +615,7 @@ class Agent(AgentBase):
             case {"sessionUpdate": "session_info_update", "title": str() | None as title}:
                 self.post_message(
                     messages.SessionTitle(
-                        single_line(title or "").strip()[:MAX_TITLE_LENGTH]
+                        single_line(title or "").strip()[:MAX_TITLE_LENGTH].strip()
                     )
                 )
 
@@ -1492,6 +1495,8 @@ class Agent(AgentBase):
                     "agent_data": self._agent_data,
                 },
             )
+            # A title may have come while the record was made
+            await self._store_title()
 
     async def acp_load_session(self) -> None:
         assert self.session_id is not None, "Session id must be set"
@@ -1501,7 +1506,6 @@ class Agent(AgentBase):
             if (session := await db.session_get(self.session_pk)) is not None:
                 if session["meta_json"]:
                     meta = json.loads(session["meta_json"])
-                    self._renamed = bool(meta.get("renamed"))
                     if session_cwd := meta.get("cwd", None):
                         cwd = session_cwd
                     if agent_data := meta.get("agent_data"):
@@ -1659,19 +1663,26 @@ class Agent(AgentBase):
         if not self._replace_config_options(config_options):
             raise OptionError("The agent did not confirm the change")
 
-    async def set_session_name(self, name: str) -> None:
-        self._renamed = True
-        if self.session_pk is None:
-            return
-        db = DB()
-        await db.session_update_title(self.session_pk, name, renamed=True)
+    async def set_session_name(self, name: str) -> bool:
+        self._title = name
+        self._named = True
+        return await self._store_title()
 
     async def set_session_title(self, title: str) -> bool:
-        if self._renamed:
+        if self._named:
             return False
-        if self.session_pk is not None:
-            await DB().session_update_title(self.session_pk, title or DEFAULT_TITLE)
-        return True
+        self._title = title or DEFAULT_TITLE
+        # The user may name the session while it is stored
+        return await self._store_title() and not self._named
+
+    async def _store_title(self) -> bool:
+        """Store the latest title, if the session has a record yet."""
+        async with self._title_lock:
+            if self._title is None or self.session_pk is None:
+                return True
+            return await DB().session_update_title(
+                self.session_pk, self._title, from_user=self._named
+            )
 
     async def acp_session_cancel(self) -> bool:
         with self.request():

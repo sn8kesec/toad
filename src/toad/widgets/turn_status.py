@@ -40,13 +40,13 @@ class TurnStatus(Static):
     stopping: reactive[bool] = reactive(False)
     """Has the user stopped the turn?"""
     asking: reactive[bool] = reactive(False)
-    """Does the agent wait for an answer? Then escape does not stop the turn."""
+    """Does the agent wait for an answer? Escape in the request goes to the prompt."""
 
     def __init__(self) -> None:
         super().__init__()
         self._started: float | None = None
-        self._tools: dict[str, str] = {}
-        """Titles of the tools that are running, by the id of the call"""
+        self._tools: dict[str, tuple[bool, str]] = {}
+        """Has it started, and its title, for tools with no result, by id of the call"""
 
     def start(self) -> None:
         """The agent's turn started."""
@@ -71,15 +71,19 @@ class TurnStatus(Static):
             status: Status from the agent, which may be missing.
         """
         if status in (None, "pending", "in_progress"):
-            self._tools[tool_id] = single_line(title or "").strip()
+            started = status == "in_progress"
+            self._tools[tool_id] = (started, single_line(title or "").strip())
         else:
             self._tools.pop(tool_id, None)
         self.refresh()
 
     @property
     def tool_title(self) -> str:
-        """Title of the running tool that started last, if it has one."""
-        return next((title for title in reversed(self._tools.values()) if title), "")
+        """Title of the last tool that is running, or else of the last that will."""
+        tools = [tool for tool in self._tools.values() if tool[1]]
+        # The sort is stable
+        tools.sort(key=lambda tool: tool[0])
+        return tools[-1][1] if tools else ""
 
     def render(self) -> Visual:
         if self._started is None:

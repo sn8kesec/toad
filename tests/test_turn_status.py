@@ -95,7 +95,7 @@ def test_name_from_the_user_is_kept(tmp_path, database):
         assert not await agent.set_session_title("Fix the tests")
         assert await get_title(database, agent) == "Mine"
         session = await database.session_get(agent.session_pk)
-        assert json.loads(session["meta_json"]) == {"cwd": "/", "renamed": True}
+        assert json.loads(session["meta_json"]) == {"cwd": "/", "title_from": "user"}
 
         # Also when the session is resumed
         resumed = make_agent(tmp_path, Recorder())
@@ -115,6 +115,87 @@ def test_name_from_the_user_is_kept(tmp_path, database):
         assert await get_title(database, resumed) == "Mine"
 
     asyncio.run(run())
+
+
+def test_name_from_before_titles_were_marked_is_kept(tmp_path, database):
+    async def run() -> None:
+        agent = make_agent(tmp_path, Recorder())
+        agent.session_pk = await database.session_new("Mine", "Fake", "fake", "s")
+        assert not await agent.set_session_title("")
+        assert await get_title(database, agent) == "Mine"
+
+    asyncio.run(run())
+
+
+def test_name_from_another_tab_is_kept(tmp_path, database):
+    async def run() -> None:
+        agent = make_agent(tmp_path, Recorder())
+        await new_session(database, agent)
+        assert await agent.set_session_title("Fix the tests")
+        other = make_agent(tmp_path, Recorder())
+        other.session_pk = agent.session_pk
+        assert await other.set_session_name("Mine")
+        assert not await agent.set_session_title("Fix more tests")
+        assert await get_title(database, agent) == "Mine"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_title_while_the_record_is_made(tmp_path, database, monkeypatch, named):
+    async def run() -> None:
+        from toad.acp.api import API
+
+        agent = make_agent(tmp_path, Recorder())
+        agent.agent_capabilities = {"loadSession": True}
+        agent._agent_data["identity"] = "fake"
+
+        def send(request) -> None:
+            asyncio.get_running_loop().call_soon(
+                API.process_response,
+                {"jsonrpc": "2.0", "id": request.body["id"], "result": {"sessionId": "s"}},
+            )
+
+        agent.send = send
+        new = DB.session_new
+
+        async def session_new(self, *args, **kwargs):
+            assert await agent.set_session_title("Fix the tests")
+            if named:
+                await agent.set_session_name("Mine")
+            return await new(self, *args, **kwargs)
+
+        monkeypatch.setattr(DB, "session_new", session_new)
+        await agent.acp_new_session()
+        expected = "Mine" if named else "Fix the tests"
+        assert await get_title(database, agent) == expected
+        assert await agent.set_session_title("Next") is not named
+
+    asyncio.run(run())
+
+
+def test_resumed_session_starts_with_its_title(project):
+    async def steps(pilot) -> None:
+        app = pilot.app
+        pk = await DB().session_new(
+            "Fix\nthe tests",
+            "Fake",
+            "fake",
+            "s",
+            meta={"agent_data": {"name": "Fake", "identity": "fake", "run_command": {}}},
+        )
+        app.launch_agent("fake", agent_session_id="s", session_pk=pk)
+
+        def resumed() -> bool:
+            # The name of the agent is set when it has started
+            sessions = app.session_tracker.ordered_sessions
+            return len(sessions) == 2 and sessions[1].subtitle == "Fake"
+
+        await wait_for(pilot, resumed)
+        details = app.session_tracker.ordered_sessions[1]
+        assert details.title == "Fix the tests"
+
+    drive(make_app(project, mode=None), steps)
 
 
 def test_title_is_shown_in_the_tab(project):
@@ -188,8 +269,13 @@ def test_line_follows_the_turn(project, monkeypatch):
         # The call that started last, of those that still run
         for call, expected in (
             (tool_call("a", "Read [b]\nfile", "in_progress"), "Read [b] file"),
-            (tool_call("b", "Run tests"), "Run tests"),
+            (tool_call("b", "Run tests", "in_progress"), "Run tests"),
+            # A call that waits for another
+            (tool_call("c", "Waits"), "Run tests"),
             (tool_call("b", "Run tests", "completed"), "Read [b] file"),
+            (tool_call("a", "Read", "completed"), "Waits"),
+            (tool_call("c", "Waits", "in_progress"), "Waits"),
+            (tool_call("c", "Waits", "completed"), "Working"),
             (tool_call("a", "Read", "failed"), "Working"),
         ):
             conversation.post_message(call)
@@ -243,7 +329,16 @@ def test_animations_replace_the_line(project, value):
         await wait_for(pilot, lambda: conversation.turn == "agent")
         await wait_for(pilot, lambda: len(conversation.query(Loading)) == 1)
         assert not conversation.turn_status.display
+        # A change is for the next turn, so there is one of them
         pilot.app.settings.set("ui.throbber", "status")
+        await pilot.pause(0.2)
+        assert len(conversation.query(Loading)) == 1
+        assert not conversation.turn_status.display
+        agent.finish.set()
+        await wait_for(pilot, lambda: conversation.turn == "client")
+        await type_text(pilot, "hi")
+        await pilot.press("enter")
         await wait_for(pilot, lambda: conversation.turn_status.display)
+        assert not conversation.query(Loading)
 
     drive(make_app(project, mode=None, ui={"throbber": value}), steps)

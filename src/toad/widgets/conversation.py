@@ -592,16 +592,14 @@ class Conversation(containers.Vertical):
         elif turn == "agent":
             self.turn_status.start()
             self.post_message(messages.SessionUpdate(state="busy"))
-        self._show_turn_status()
+        # A change of the setting is for the next turn
+        self.turn_status.set_class(
+            turn == "agent" and self._has_turn_status, "-visible"
+        )
 
     @property
     def _has_turn_status(self) -> bool:
         return self.app.settings.get("ui.throbber", str) == "status"
-
-    def _show_turn_status(self) -> None:
-        self.turn_status.set_class(
-            self.turn == "agent" and self._has_turn_status, "-visible"
-        )
 
     @on(events.Key)
     async def on_key(self, event: events.Key):
@@ -1244,7 +1242,7 @@ class Conversation(containers.Vertical):
     async def on_acp_session_title(self, message: acp_messages.SessionTitle):
         message.stop()
         if self.agent is not None and await self.agent.set_session_title(message.title):
-            self.post_message(messages.SessionUpdate(message.title or DEFAULT_TITLE))
+            self.post_message(messages.SessionUpdate(name=message.title or DEFAULT_TITLE))
 
     @on(acp_messages.AvailableCommandsUpdate)
     @guarded
@@ -1788,8 +1786,6 @@ class Conversation(containers.Vertical):
         key, value = setting_item
         if key == "shell.allow_commands":
             self.shell_history.complete.add_words(value.split())
-        elif key == "ui.throbber":
-            self._show_turn_status()
 
     @work
     async def post_welcome(self) -> None:
@@ -2411,8 +2407,15 @@ class Conversation(containers.Vertical):
                 )
                 return True
             if self.agent is not None:
-                await self.agent.set_session_name(name)
+                stored = await self.agent.set_session_name(name)
                 self.post_message(messages.SessionUpdate(name=name))
+                if not stored:
+                    self.notify(
+                        "The name could not be stored, so it is not kept",
+                        title="/toad:rename",
+                        severity="error",
+                    )
+                    return True
                 self.flash(
                     Content.from_markup("Renamed session to [b]'$name'", name=name),
                     style="success",
