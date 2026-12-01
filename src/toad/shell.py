@@ -134,6 +134,7 @@ class Shell:
         This does not find what the shell runs in its own process group: a builtin
         such as `read`, a command substitution, or any command with no job control.
         Nothing is found if the setting is more than the name of a shell and arguments.
+        A shell that starts another, and stays, makes that one look like a command.
         """
         master, pid = self.master, self._pid
         if master is None or pid is None:
