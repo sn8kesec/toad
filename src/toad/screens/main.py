@@ -1,6 +1,7 @@
 from functools import partial
 from pathlib import Path
 import random
+from typing import Any, Callable, Iterator
 
 from textual import on
 from textual.app import ComposeResult
@@ -17,6 +18,7 @@ from textual.widget import Widget
 
 from toad.app import ToadApp
 from toad import messages
+from toad.agent_options import MODE_CATEGORY, AgentOption, OptionValue
 from toad.agent_schema import Agent
 from toad.acp import messages as acp_messages
 
@@ -28,39 +30,41 @@ from toad.widgets.project_directory_tree import ProjectDirectoryTree
 from toad.widgets.side_bar import SideBar
 
 
-class ModeProvider(Provider):
-    async def search(self, query: str) -> Hits:
-        """Search for Python files."""
-        matcher = self.matcher(query)
+class OptionProvider(Provider):
+    """Sets the agent's options. A mode is listed by its name."""
 
+    def _commands(self) -> Iterator[tuple[str, AgentOption, OptionValue]]:
         screen = self.screen
         assert isinstance(screen, MainScreen)
+        for option in screen.conversation.agent_options:
+            for value in option.values:
+                name = value.name
+                if option.category != MODE_CATEGORY:
+                    name = f"{option.name}: {name}"
+                yield name, option, value
 
-        for mode in sorted(
-            screen.conversation.modes.values(), key=lambda mode: mode.name
-        ):
-            command = mode.name
-            score = matcher.match(command)
-            if score > 0:
+    def _set(self, option: AgentOption, value: OptionValue) -> Callable[[], Any]:
+        screen = self.screen
+        assert isinstance(screen, MainScreen)
+        return partial(screen.conversation.set_option, option, value.value)
+
+    async def search(self, query: str) -> Hits:
+        matcher = self.matcher(query)
+        for name, option, value in self._commands():
+            if (score := matcher.match(name)) > 0:
                 yield Hit(
                     score,
-                    matcher.highlight(command),
-                    partial(screen.conversation.set_mode, mode.id),
-                    help=mode.description,
+                    matcher.highlight(name),
+                    self._set(option, value),
+                    help=value.description,
                 )
 
     async def discover(self) -> Hits:
-        screen = self.screen
-        assert isinstance(screen, MainScreen)
-
-        for mode in sorted(
-            screen.conversation.modes.values(), key=lambda mode: mode.name
-        ):
-            yield DiscoveryHit(
-                mode.name,
-                partial(screen.conversation.set_mode, mode.id),
-                help=mode.description,
-            )
+        for name, option, value in self._commands():
+            if option.category == MODE_CATEGORY:
+                yield DiscoveryHit(
+                    name, self._set(option, value), help=value.description
+                )
 
 
 class MainScreen(ToadScreen, can_focus=False):
@@ -68,7 +72,7 @@ class MainScreen(ToadScreen, can_focus=False):
 
     CSS_PATH = "main.tcss"
 
-    COMMANDS = {ModeProvider}
+    COMMANDS = {OptionProvider}
 
     # Home and the other sessions are reached from the sessions screen (ctrl+s).
     # Their old keys do not arrive in every terminal: ctrl+[ is escape,

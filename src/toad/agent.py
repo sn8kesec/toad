@@ -5,6 +5,8 @@ from pathlib import Path
 from textual.content import Content
 from textual.message import Message
 
+from toad.agent_options import AgentOption
+
 
 class AgentReady(Message):
     """Agent is ready."""
@@ -37,15 +39,17 @@ class AgentBase(ABC):
             str: The stop reason.
         """
 
-    async def set_mode(self, mode_id: str) -> str | None:
-        """Put the agent in a new mode.
+    async def set_option(self, option: AgentOption, value: str) -> str | None:
+        """Set the value of an option.
 
         Args:
-            mode_id: Mode id.
+            option: One of the agent's options.
+            value: One of the option's values.
 
         Returns:
-            str: The stop reason.
+            An error message, or `None` if the option was set.
         """
+        return "This agent has no options"
 
     async def cancel(self) -> bool:
         """Cancel prompt.

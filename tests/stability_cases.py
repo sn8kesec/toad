@@ -274,12 +274,17 @@ async def permission_dropped(harness: Harness) -> bool:
 @in_shell_session
 async def unlisted_mode(harness: Harness) -> bool:
     from toad.acp import messages
-    from toad.acp.agent import Mode
+    from toad.agent_options import parse_modes
 
-    modes = {"listed": Mode("listed", "Listed", None)}
+    mode = parse_modes(
+        {
+            "currentModeId": "gone",
+            "availableModes": [{"id": "listed", "name": "Listed"}],
+        }
+    )
     conversation = harness.conversation
-    conversation.post_message(messages.SetModes("gone", modes))
-    assert await harness.wait_for(lambda: conversation.modes == modes), "no modes"
+    conversation.post_message(messages.SetOptions([mode]))
+    assert await harness.wait_for(lambda: conversation.agent_options), "no modes"
     await harness.pilot.pause(0.3)
     return True
 

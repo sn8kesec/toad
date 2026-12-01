@@ -14,7 +14,7 @@ from toad.acp.encode_tool_call_id import encode_tool_call_id
 
 if TYPE_CHECKING:
     from textual.content import Content
-    from toad.acp.agent import Mode
+    from toad.agent_options import AgentOption
     from toad.widgets.terminal_tool import ToolState
 
 
@@ -131,20 +131,11 @@ class WaitForTerminalExit(AgentMessage):
     result_future: Future[tuple[int, str | None]]
 
 
-@rich.repr.auto
 @dataclass
-class SetModes(AgentMessage):
-    """Set modes from agent."""
+class SetOptions(AgentMessage):
+    """The agent's options, or their current values, have changed."""
 
-    current_mode: str
-    modes: dict[str, Mode]
-
-
-@dataclass
-class ModeUpdate(AgentMessage):
-    """Agent informed us about a mode change."""
-
-    current_mode: str
+    options: list[AgentOption]
 
 
 @dataclass
