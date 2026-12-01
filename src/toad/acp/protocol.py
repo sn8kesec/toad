@@ -211,8 +211,8 @@ class ToolCall(SchemaDict, total=False, extra_items=Any):
     content: list[ToolCallContent]
     kind: ToolKind
     locations: list[ToolCallLocation]
-    rawInput: dict
-    rawOutput: dict
+    rawInput: Any
+    rawOutput: Any
     sessionUpdate: Required[Literal["tool_call"]]
     status: ToolCallStatus
     title: Required[str]
@@ -225,8 +225,8 @@ class ToolCallUpdate(SchemaDict, total=False, extra_items=Any):
     content: list[ToolCallContent] | None
     kind: ToolKind | None
     locations: list | None
-    rawInput: dict
-    rawOutput: dict
+    rawInput: Any
+    rawOutput: Any
     sessionUpdate: Required[Literal["tool_call_update"]]
     status: ToolCallStatus | None
     title: str | None
@@ -240,8 +240,8 @@ class ToolCallUpdatePermissionRequest(SchemaDict, total=False, extra_items=Any):
     content: list[ToolCallContent] | None
     kind: ToolKind | None
     locations: list | None
-    rawInput: dict
-    rawOutput: dict
+    rawInput: Any
+    rawOutput: Any
     status: ToolCallStatus | None
     title: str | None
     toolCallId: Required[ToolCallId]

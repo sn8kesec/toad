@@ -442,7 +442,8 @@ class PathSearch(containers.VerticalGroup):
         event.stop()
 
         dir_entry = event.node.data
-        if dir_entry is not None:
+        # A directory that was removed is also reported as a selected file
+        if dir_entry is not None and not event.node.allow_expand:
             try:
                 path = await asyncio.to_thread(
                     self.make_relative, dir_entry.path, self.root

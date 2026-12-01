@@ -172,7 +172,8 @@ class MainScreen(ToadScreen, can_focus=False):
 
     @on(DirectoryTree.FileSelected, "ProjectDirectoryTree")
     def on_project_directory_tree_selected(self, event: Tree.NodeSelected):
-        if (data := event.node.data) is not None:
+        # A directory that was removed is also reported as a selected file
+        if (data := event.node.data) is not None and not event.node.allow_expand:
             self.conversation.insert_path_into_prompt(data.path)
 
     @on(acp_messages.Plan)
