@@ -369,8 +369,13 @@ def test_shell_run_cancellation_sets_ready_and_terminates_process(
         asyncio, "create_subprocess_shell", _REAL_CREATE_SUBPROCESS_SHELL
     )
 
+    class Target(_DummyMessageTarget):
+        async def new_terminal(self) -> None:
+            # For the echo of the commands that start the shell
+            await asyncio.Event().wait()
+
     async def run() -> None:
-        target = _DummyMessageTarget()
+        target = Target()
         shell = Shell(target, str(tmp_path), shell=f"{shlex.quote(sys.executable)} -c 'import time; time.sleep(60)'")  # type: ignore[arg-type]
         task = asyncio.create_task(shell.run())
         await asyncio.wait_for(shell.wait_for_ready(), timeout=3.0)

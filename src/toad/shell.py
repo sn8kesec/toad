@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import suppress
 import os
+import re
 import asyncio
 import codecs
 import fcntl
@@ -25,9 +26,14 @@ if TYPE_CHECKING:
 
 IS_MACOS = platform.system() == "Darwin"
 
-REPORT_START = "\x1b]2025;"
-REPORT_COMMAND = r'printf "\033]2025;$(pwd);\033\\"'
-"""Reports the end of a command. POSIX has no `\\e`."""
+STARTUP_TIMEOUT_SECONDS = 2.0
+"""A shell that does not report its start in this time is used anyway."""
+
+REPORT_COMMAND = r'''printf "\033]2025;%s;NUMBER\033\\" "$(pwd)"'''
+"""Reports the end of a command, and the directory. POSIX has no `\\e`."""
+STARTED_COMMAND = r'''printf "\033]2025;;0\033\\"'''
+"""Reports that the shell has started."""
+RE_REPORT = re.compile(r"\x1b\]2025;[^\x1b]*;(\d+)\x1b")
 
 
 def resize_pty(fd, cols, rows):
@@ -87,12 +93,16 @@ class Shell:
 
         self._pid: int | None = None
         """Shell process id"""
-        self._command_sent = False
-        """Was a command sent that has not reported its end?"""
+        self._sent_count = 0
+        """Number of commands sent"""
+        self._reported_count = 0
+        """Number of the last command that reported its end"""
         self._interrupted = False
-        """Was that command interrupted? It may not report its end."""
+        """Was the last command interrupted? It may not report its end."""
         self._idle_group: int | None = None
-        """Foreground process group when the shell last waited for a command"""
+        """Foreground process group when the shell last reported, if it has"""
+        self._report_tail = ""
+        """Output that may be the start of a report"""
 
     @property
     def is_finished(self) -> bool:
@@ -139,13 +149,32 @@ class Shell:
     @property
     def is_command_running(self) -> bool:
         """Is there a command to interrupt? A background job does not count."""
-        if not self._command_sent or not self._interrupted:
-            return self._command_sent
+        if self._reported_count == self._sent_count:
+            return False
+        if not self._interrupted:
+            return True
         # It may have ignored the interrupt, or have ended with no report
         group = self._get_foreground_group()
         if group is None or self._idle_group is None:
             return False
         return group != self._idle_group
+
+    def _read_reports(self, text: str) -> None:
+        """Follow the reports of the shell.
+
+        Args:
+            text: Output of the shell.
+        """
+        text = self._report_tail + text
+        end = 0
+        for match in RE_REPORT.finditer(text):
+            # The end of one report may start the next
+            end = match.end() - 1
+            self._reported_count = int(match[1])
+            self._idle_group = self._get_foreground_group()
+            self._ready_event.set()
+        start = text.rfind("\x1b", end)
+        self._report_tail = "" if start < 0 else text[start : start + 8192]
 
     async def wait_for_ready(self) -> None:
         await self._ready_event.wait()
@@ -165,9 +194,10 @@ class Shell:
         except OSError:
             pass
 
-        self._command_sent = True
+        self._sent_count += 1
         self._interrupted = False
-        get_pwd_command = f"{command};" + REPORT_COMMAND + "\n"
+        report_command = REPORT_COMMAND.replace("NUMBER", str(self._sent_count))
+        get_pwd_command = f"{command};{report_command}\n"
         await self.write(get_pwd_command, hide_echo=True)
 
     async def send_input(self, text: str, paste: bool = False) -> None:
@@ -226,11 +256,11 @@ class Shell:
             for line in text_bytes.split(b"\n"):
                 if line:
                     self._hide_echo.add(line)
+        self._hide_output = hide_output
         try:
             result = await asyncio.to_thread(os.write, self.master, text_bytes)
         except OSError:
             return 0
-        self._hide_output = hide_output
         return result
 
     async def run(self) -> None:
@@ -240,6 +270,7 @@ class Shell:
         master_file = None
         transport: asyncio.ReadTransport | None = None
         _process: asyncio.subprocess.Process | None = None
+        startup_timer: asyncio.TimerHandle | None = None
         ready = False
         aborted = False
 
@@ -298,20 +329,14 @@ class Shell:
                 return
 
             ready = True
-            self._ready_event.set()
-
-            if shell_start := self.shell_start.strip():
-                shell_start = self.shell_start.strip()
-                if not shell_start.endswith("\n"):
-                    shell_start += "\n"
-                await self.write(
-                    shell_start, hide_echo=False, hide_output=self.hide_start
-                )
-
-            # An empty directory, as this is not the end of a command
+            # A command waits for the report, so that it can not be read first
+            startup_timer = loop.call_later(
+                STARTUP_TIMEOUT_SECONDS, self._ready_event.set
+            )
+            shell_start = self.shell_start.strip()
+            self._hide_echo.add(STARTED_COMMAND.encode("utf-8"))
             await self.write(
-                REPORT_COMMAND.replace("$(pwd)", "") + "\n",
-                hide_echo=True,
+                f"{shell_start}\n{STARTED_COMMAND}\n".lstrip("\n"),
                 hide_output=self.hide_start,
             )
 
@@ -338,9 +363,7 @@ class Shell:
                         self._hide_echo.discard(string_bytes)
 
                 if line := unicode_decoder.decode(data, final=not data):
-                    if REPORT_START in line and not self._command_sent:
-                        # The shell has started, and waits for a command
-                        self._idle_group = self._get_foreground_group()
+                    self._read_reports(line)
                     if self.terminal is None or self.terminal.is_finalized:
                         previous_state = (
                             None if self.terminal is None else self.terminal.state
@@ -360,10 +383,6 @@ class Shell:
                         ):
                             self.terminal.display = True
                     new_directory = self.terminal.current_directory
-                    if new_directory:
-                        # Reported by the shell at the end of the command
-                        self._command_sent = False
-                        self._idle_group = self._get_foreground_group()
                     if new_directory and new_directory != current_directory:
                         current_directory = new_directory
                         self.conversation.post_message(
@@ -384,7 +403,9 @@ class Shell:
             raise
         finally:
             self.master = None
-            self._command_sent = False
+            self._reported_count = self._sent_count
+            if startup_timer is not None:
+                startup_timer.cancel()
             self._finished = True
             self._ready_event.set()
             if (
