@@ -211,8 +211,8 @@ async def rename_markup(harness: Harness) -> bool:
     from toad.agent import AgentBase
 
     class Agent(AgentBase):
-        async def set_session_name(self, name: str) -> None:
-            pass
+        async def set_session_name(self, name: str) -> bool:
+            return True
 
         async def stop(self) -> None:
             pass

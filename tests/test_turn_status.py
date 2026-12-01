@@ -274,7 +274,10 @@ def test_line_follows_the_turn(project, monkeypatch):
             (tool_call("c", "Waits"), "Run tests"),
             (tool_call("b", "Run tests", "completed"), "Read [b] file"),
             (tool_call("a", "Read", "completed"), "Waits"),
+            # The call that started last, which was announced first
+            (tool_call("d", "Lint", "in_progress"), "Lint"),
             (tool_call("c", "Waits", "in_progress"), "Waits"),
+            (tool_call("d", "Lint", "completed"), "Waits"),
             (tool_call("c", "Waits", "completed"), "Working"),
             (tool_call("a", "Read", "failed"), "Working"),
         ):

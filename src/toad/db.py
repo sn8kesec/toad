@@ -6,6 +6,8 @@ from toad.session_tracker import DEFAULT_TITLE
 
 import aiosqlite
 
+from textual import log
+
 
 class Session(TypedDict):
     """Agent session fields."""
@@ -160,7 +162,8 @@ class DB:
                 )
                 await db.commit()
                 return cursor.rowcount > 0
-        except aiosqlite.Error:
+        except aiosqlite.Error as error:
+            log.error(f"session_update_title failed: {error!r}")
             return False
 
     async def session_get(self, id: int) -> Session | None:

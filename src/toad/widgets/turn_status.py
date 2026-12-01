@@ -72,6 +72,9 @@ class TurnStatus(Static):
         """
         if status in (None, "pending", "in_progress"):
             started = status == "in_progress"
+            if started != self._tools.get(tool_id, (started,))[0]:
+                # In the order the tools started
+                del self._tools[tool_id]
             self._tools[tool_id] = (started, single_line(title or "").strip())
         else:
             self._tools.pop(tool_id, None)

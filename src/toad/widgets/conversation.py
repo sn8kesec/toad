@@ -448,6 +448,8 @@ class Conversation(containers.Vertical):
         self.agent_slash_commands: list[SlashCommand] = []
         self.terminals: dict[str, TerminalTool] = {}
         self._loading: Loading | None = None
+        self._has_turn_status = False
+        """Is the turn status shown for this turn, in place of `_loading`?"""
         self._agent_response: AgentResponse | None = None
         self._agent_thought: AgentThought | None = None
         self._agent_data = agent
@@ -592,14 +594,9 @@ class Conversation(containers.Vertical):
         elif turn == "agent":
             self.turn_status.start()
             self.post_message(messages.SessionUpdate(state="busy"))
-        # A change of the setting is for the next turn
         self.turn_status.set_class(
             turn == "agent" and self._has_turn_status, "-visible"
         )
-
-    @property
-    def _has_turn_status(self) -> bool:
-        return self.app.settings.get("ui.throbber", str) == "status"
 
     @on(events.Key)
     async def on_key(self, event: events.Key):
@@ -1001,6 +998,9 @@ class Conversation(containers.Vertical):
                     return
                 await self.post(UserInput(text))
                 self.window.scroll_end(animate=False)
+                # A change of the setting is for the next turn
+                throbber = self.app.settings.get("ui.throbber", str)
+                self._has_turn_status = throbber == "status"
                 if not self._has_turn_status:
                     self._loading = await self.post(
                         Loading("Please wait..."), loading=True
