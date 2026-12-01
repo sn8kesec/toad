@@ -605,6 +605,44 @@ def test_long_names_leave_room(project):
     drive(make_app(project, mode=None), steps)
 
 
+@pytest.mark.parametrize("width, height", [(40, 5), (120, 2)])
+def test_rows_wider_than_the_picker(project, width, height):
+    """The list of options can be wider than the values that were listed."""
+    model = select("model", "a", "a", category="model")
+    model["options"] = [{"value": "a", "name": "Opus 5 with a long context"}]
+    model["description"] = "AI model to use"
+    effort = select("effort", "b", "b")
+    effort["options"] = [{"value": value, "name": value} for value in "abc"]
+
+    async def steps(pilot) -> None:
+        conversation, agent, picker = await with_options(pilot, [model, effort])
+
+        async def open_values() -> None:
+            await wait_for(pilot, lambda: picker.has_focus)
+            await pilot.pause(0.2)
+            assert len(rows(picker)) == height
+            await pilot.press("down", "enter")
+            await wait_for(pilot, lambda: picker.option_id == "effort")
+            await pilot.pause(0.2)
+
+        # Back to the options
+        await pilot.press("ctrl+o")
+        await open_values()
+        await pilot.press("escape")
+        await wait_for(pilot, lambda: picker.option_id is None)
+        await pilot.pause(0.2)
+        assert len(rows(picker)) == height
+        await pilot.press("escape")
+        await wait_for(pilot, lambda: not picker.has_focus)
+        # Out with a value
+        await pilot.press("ctrl+o")
+        await open_values()
+        await pilot.press("down", "enter")
+        await wait_for(pilot, lambda: agent.sets == [("effort", "c")])
+
+    drive(make_app(project, mode=None), steps, size=(width, 40))
+
+
 def test_agent_with_modes_only_lists_them_at_once(project):
     async def steps(pilot) -> None:
         conversation, agent, picker = await with_options(pilot, [MODE])
