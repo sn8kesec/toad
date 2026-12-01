@@ -274,7 +274,9 @@ class Question(containers.VerticalGroup, can_focus=True):
             if self._get_content is not None:
                 yield self._get_content()
 
-        with containers.VerticalGroup(id="option-container"):
+        with containers.VerticalGroup(id="option-container") as option_container:
+            # An empty split covers the contents
+            option_container.display = bool(self.options)
             kinds: set[str] = set()
             for index, answer in enumerate(self.options):
                 active = index == self.selection

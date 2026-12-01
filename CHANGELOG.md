@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Style tweak for compact prompt
 - Fix for overly wide question text
+- The approval card for an edit shows the files again, and does not cover the prompt
+- A tool call whose output is text is shown as completed
+- Ctrl+C stops a shell command that has not printed anything
+- A project directory that is removed no longer types paths in to the prompt
 - Show how many new blocks there are below, for a reader who scrolled up
 - Output does not move the block at the cursor, and leaving a terminal does not move a reader
 - A late update does not bring back a tool call that was removed

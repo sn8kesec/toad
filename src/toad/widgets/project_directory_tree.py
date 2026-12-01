@@ -5,7 +5,7 @@ import asyncio
 
 from textual import work
 from textual.binding import Binding
-from textual.widgets import DirectoryTree
+from textual.widgets import DirectoryTree, Tree
 from textual.widgets.directory_tree import DirEntry
 
 from toad.path_filter import PathFilter
@@ -79,6 +79,14 @@ This shows the files in your project directory.
         path_filter = await asyncio.to_thread(PathFilter.from_git_root, resolved)
         if Path(self.path) == path:
             self.path_filter = path_filter
+
+    async def _on_tree_node_expanded(self, event: Tree.NodeExpanded[DirEntry]) -> None:
+        # The base class reports a directory that was removed as a selected file
+        if event.node.data is not None and not await asyncio.to_thread(
+            self._safe_is_dir, event.node.data.path
+        ):
+            event.prevent_default()
+            event.stop()
 
     def filter_paths(self, paths: Iterable[Path]) -> Iterable[Path]:
         """Filter the paths before adding them to the tree.

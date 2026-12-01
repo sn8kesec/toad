@@ -83,6 +83,8 @@ class Shell:
 
         self._pid: int | None = None
         """Shell process id"""
+        self._idle_group: int | None = None
+        """Foreground process group when the shell is waiting for a command"""
 
     @property
     def is_finished(self) -> bool:
@@ -117,6 +119,20 @@ class Shell:
         """
         return await asyncio.to_thread(self._is_busy)
 
+    def _get_foreground_group(self) -> int | None:
+        if self.master is None:
+            return None
+        try:
+            return os.tcgetpgrp(self.master)
+        except OSError:
+            return None
+
+    @property
+    def is_command_running(self) -> bool:
+        """Is a command running in the foreground? A background job does not count."""
+        group = self._get_foreground_group()
+        return None not in (group, self._idle_group) and group != self._idle_group
+
     async def wait_for_ready(self) -> None:
         await self._ready_event.wait()
 
@@ -135,6 +151,7 @@ class Shell:
         except OSError:
             pass
 
+        self._idle_group = self._get_foreground_group()
         get_pwd_command = f"{command};" + r'printf "\e]2025;$(pwd);\e\\"' + "\n"
         await self.write(get_pwd_command, hide_echo=True)
 
