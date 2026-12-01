@@ -1,6 +1,7 @@
 import re  # re2 doesn't have MULTILINE
 from contextlib import suppress
 from dataclasses import replace
+from time import monotonic
 from typing import Iterable
 from rich.text import Text
 
@@ -14,6 +15,7 @@ from textual.reactive import reactive, var
 from textual.css.query import NoMatches
 from textual.css.styles import RulesMap
 from textual.strip import Strip
+from textual.timer import Timer
 from textual.style import Style
 from textual.visual import RenderOptions, Visual
 from textual.widget import AwaitMount
@@ -24,6 +26,14 @@ from toad.app import ToadApp
 from toad.acp import protocol
 from toad.menus import MenuItem
 from toad.pill import pill
+from toad.single_line import single_line
+from toad.tool_rows import (
+    diff_counts,
+    format_duration,
+    output_lines,
+    relative_title,
+    tail,
+)
 
 
 class TextContent(Static):
@@ -55,13 +65,30 @@ class ToolCallDiff(Static):
 class StatusRow(Visual):
     """A title with a status at the right edge, which is never cut off."""
 
-    def __init__(self, title: Content, status: Content) -> None:
+    DETAIL_MIN_WIDTH = 40
+    """A narrower row has no details."""
+
+    def __init__(
+        self, title: Content, status: Content, detail: Content | None = None
+    ) -> None:
         self.title = title
+        self._status = status
+        self._detail = detail or Content()
         self.status = status
+
+    def _fit(self, width: int) -> None:
+        """Choose the status for a row of the given width."""
+        if self._detail and width >= self.DETAIL_MIN_WIDTH:
+            self.status = Content.assemble(
+                self._detail, " " if self._status else "", self._status
+            )
+        else:
+            self.status = self._status
 
     @property
     def plain(self) -> str:
-        return f"{self.title.plain} {self.status.plain}".rstrip()
+        parts = (self.title.plain, self._detail.plain, self._status.plain)
+        return " ".join(part for part in parts if part).rstrip()
 
     def _is_narrow(self, width: int) -> bool:
         """Is there no room for a title beside the status?"""
@@ -76,6 +103,7 @@ class StatusRow(Visual):
         self, width: int, height: int | None, style: Style, options: RenderOptions
     ) -> list[Strip]:
         rich_style = style.rich_style
+        self._fit(width)
         if self._is_narrow(width):
             if height == 0:
                 return []
@@ -104,6 +132,7 @@ class StatusRow(Visual):
         return container_width
 
     def get_height(self, rules: RulesMap, width: int) -> int:
+        self._fit(width)
         if self._is_narrow(width):
             if rules.get("text_wrap") == "nowrap":
                 return 1
@@ -123,6 +152,25 @@ class ToolCallHeader(Static):
     """
 
 
+class ToolCallTail(Static):
+    """The last lines of output of a command that is running."""
+
+    ALLOW_SELECT = False
+    DEFAULT_CSS = """
+    ToolCallTail {
+        height: auto;
+        padding: 0 0 0 2;
+        color: $text-muted;
+        text-wrap: nowrap;
+        text-overflow: ellipsis;
+        display: none;
+        &.-visible {
+            display: block;
+        }
+    }
+    """
+
+
 class ToolCall(containers.VerticalGroup):
     DEFAULT_CLASSES = "block"
 
@@ -130,6 +178,8 @@ class ToolCall(containers.VerticalGroup):
     has_content: var[bool] = var(False, toggle_class="-has-content")
     expanded: var[bool] = var(False, toggle_class="-expanded")
     tool_call: var[protocol.ToolCall | None] = var(None)
+    abandoned: var[bool] = var(False)
+    """Did the turn end with no result, so that none will come?"""
 
     def __init__(
         self,
@@ -140,8 +190,12 @@ class ToolCall(containers.VerticalGroup):
     ) -> None:
         self._auto_expanding = False
         self._manual_expand = False
-        self.abandoned = False
-        """Did the turn end with no result, so that none will come?"""
+        self._started: float | None = None
+        self._duration: float | None = None
+        self._timer: Timer | None = None
+        self._composed_content: list[protocol.ToolCallContent] = []
+        self._counts: tuple[int, int] | None = None
+        """Lines that the diffs add and remove"""
         self.set_reactive(ToolCall.tool_call, tool_call)
         super().__init__(id=id, classes=classes)
 
@@ -164,7 +218,25 @@ class ToolCall(containers.VerticalGroup):
             tool_call: New Tool call data.
         """
         self.tool_call = tool_call
-        await self.recompose()
+        if self.is_mounted and self._content == self._composed_content:
+            # What is shown of the content stays as it is
+            self._update_status()
+            self.check_expand()
+            self._update_time()
+            self._update_header()
+            with suppress(NoMatches):
+                self._update_tail(self.query_one(ToolCallTail))
+        else:
+            await self.recompose()
+
+    @property
+    def _content(self) -> list[protocol.ToolCallContent]:
+        return (self.tool_call or {}).get("content", None) or []
+
+    def _update_status(self) -> None:
+        status = (self.tool_call or {}).get("status")
+        self.set_class(status == "failed", "-failed")
+        self.set_class(status == "completed", "-completed")
 
     def get_block_menu(self) -> Iterable[MenuItem]:
         if self.expanded:
@@ -205,27 +277,101 @@ class ToolCall(containers.VerticalGroup):
         return False
 
     def compose(self) -> ComposeResult:
-        tool_call = self.tool_call
-        assert tool_call is not None
-        content: list[protocol.ToolCallContent] = tool_call.get("content", None) or []
-
-        self.set_class(tool_call.get("status") == "failed", "-failed")
-        self.set_class(tool_call.get("status") == "completed", "-completed")
+        content = self._composed_content = self._content
+        self._counts = self._count_lines()
+        self._update_status()
 
         self.has_content = self._has_renderable_content(content)
 
         # Expand first, so the header is composed with the right icon
         self.check_expand()
+        self._update_time()
 
         yield ToolCallHeader(self.tool_call_header_content, markup=False).with_tooltip(
             "Expand to see full title"
         )
+        yield self._update_tail(ToolCallTail(markup=False))
         with containers.VerticalGroup(id="tool-content"):
             if self.expanded:
                 yield from self._compose_content(content)
 
     def on_mount(self) -> None:
         self.check_expand()
+        self._timer = self.set_interval(1.0, self._tick, pause=True)
+        self._update_time()
+
+    @property
+    def _is_command(self) -> bool:
+        return self.tool_call is not None and self.tool_call.get("kind") == "execute"
+
+    @property
+    def _is_running(self) -> bool:
+        return (
+            self.tool_call is not None
+            and self.tool_call.get("status") == "in_progress"
+            and not self.abandoned
+        )
+
+    @property
+    def _output(self) -> list[str]:
+        """Lines of text that the tool gave."""
+        lines: list[str] = []
+        for content in self._content:
+            match content:
+                case {"type": "content", "content": {"type": "text", "text": str(text)}}:
+                    lines += output_lines(text)
+        return lines
+
+    def _update_time(self) -> None:
+        """Follow the time that a command runs."""
+        running = self._is_command and self._is_running
+        has_result = (self.tool_call or {}).get("status") in ("completed", "failed")
+        if self._is_replayed or (self.abandoned and not has_result):
+            # It is not known how long it took
+            self._started = self._duration = None
+        elif running and (self._started is None or self._duration is not None):
+            self._started = monotonic() - (self._duration or 0)
+            self._duration = None
+        elif not running and self._started is not None and self._duration is None:
+            self._duration = monotonic() - self._started
+        if self._timer is not None:
+            if running:
+                self._timer.resume()
+            else:
+                self._timer.pause()
+
+    @property
+    def _is_replayed(self) -> bool:
+        """Is this call from an earlier session, which is being loaded?"""
+        from toad.widgets.conversation import Conversation
+
+        if self.is_attached:
+            with suppress(NoMatches):
+                return not self.query_ancestor(Conversation).agent_ready
+        return False
+
+    def _tick(self) -> None:
+        # A title that wraps may need another line
+        self._update_header(layout=self.has_class("-full-title"))
+
+    def _update_header(self, layout: bool = True) -> None:
+        with suppress(NoMatches):
+            self.query_one(ToolCallHeader).update(
+                self.tool_call_header_content, layout=layout
+            )
+
+    def _update_tail(self, widget: ToolCallTail) -> ToolCallTail:
+        show = self._is_command and self._is_running and not self.expanded
+        lines = tail(self._output) if show else []
+        widget.update(Content("\n".join(lines)))
+        widget.set_class(bool(lines), "-visible")
+        return widget
+
+    def watch_abandoned(self) -> None:
+        self._update_time()
+        self._update_header()
+        with suppress(NoMatches):
+            self._update_tail(self.query_one(ToolCallTail))
 
     def check_expand(self) -> None:
         """Check if the tool call should auto-expand."""
@@ -240,6 +386,8 @@ class ToolCall(containers.VerticalGroup):
         status = tool_call.get("status")
         if tool_call_expand == "always":
             self._set_auto_expanded(True)
+        elif tool_call_expand == "edits":
+            self._set_auto_expanded(self._is_edit or status == "failed")
         elif tool_call_expand != "never" and status is not None:
             should_expand = (
                 (tool_call_expand == "success" and status == "completed")
@@ -249,12 +397,77 @@ class ToolCall(containers.VerticalGroup):
             self._set_auto_expanded(should_expand)
 
     @property
+    def _diffs(self) -> Iterable[tuple[str, str]]:
+        """Text of files before and after the call."""
+        for content in self._content:
+            match content:
+                case {"type": "diff", "path": _, "newText": str(new_text)}:
+                    old_text = content.get("oldText")
+                    yield (old_text if isinstance(old_text, str) else "", new_text)
+
+    @property
+    def _is_edit(self) -> bool:
+        return any(True for _ in self._diffs)
+
+    @property
+    def _row_title(self) -> str:
+        from toad.widgets.conversation import Conversation
+
+        tool_call = self.tool_call
+        assert tool_call is not None
+        title = str(tool_call.get("title", "title"))
+        # A command is shown as it runs
+        if not self._is_command and self.is_attached:
+            with suppress(NoMatches):
+                project_path = self.query_ancestor(Conversation).project_path
+                title = relative_title(title, project_path)
+        if self.has_class("-full-title"):
+            return "\n".join(single_line(line) for line in title.split("\n"))
+        return single_line(title)
+
+    def _count_lines(self) -> tuple[int, int] | None:
+        added = removed = 0
+        for diff in self._diffs:
+            if (counts := diff_counts(*diff)) is None:
+                return None
+            added += counts[0]
+            removed += counts[1]
+        return added, removed
+
+    @property
+    def _row_detail(self) -> Content:
+        """Numbers beside the status."""
+        parts: list[Content] = []
+        if self._is_edit and self._counts is not None:
+            added, removed = self._counts
+            parts += [
+                Content.styled(f"+{added}", "$text-success"),
+                Content.styled(f"−{removed}", "$text-error"),
+            ]
+        if self._is_command and self._started is not None:
+            seconds = (
+                monotonic() - self._started
+                if self._duration is None
+                else self._duration
+            )
+            if seconds >= 1:
+                parts.append(Content.styled(format_duration(seconds), "dim"))
+        if (
+            self._is_command
+            and not self._is_running
+            and not self.expanded
+            and (count := len(self._output))
+        ):
+            unit = "line" if count == 1 else "lines"
+            parts.append(Content.styled(f"+{count} {unit}", "dim"))
+        return Content(" ").join(parts)
+
+    @property
     def tool_call_header_content(self) -> StatusRow:
         tool_call = self.tool_call
         assert tool_call is not None
-        _kind = tool_call.get("kind", "tool")
-        title = tool_call.get("title", "title")
-        status = tool_call.get("status", "pending")
+        title = self._row_title
+        status = tool_call.get("status") or "pending"
 
         expand_icon = Content.styled(
             "▾ " if self.expanded else "▸ ",
@@ -262,6 +475,8 @@ class ToolCall(containers.VerticalGroup):
         )
 
         match status:
+            case "pending" | "in_progress" if self.abandoned:
+                status_content = Content.styled("–", "dim")
             case "pending":
                 status_content = Content("○")
             case "in_progress":
@@ -273,13 +488,16 @@ class ToolCall(containers.VerticalGroup):
             case _:
                 status_content = Content()
 
-        return StatusRow(Content.assemble(expand_icon, title), status_content)
+        return StatusRow(
+            Content.assemble(expand_icon, title), status_content, self._row_detail
+        )
 
     def watch_expanded(self, expanded: bool) -> None:
-        try:
-            self.query_one(ToolCallHeader).update(self.tool_call_header_content)
-        except NoMatches:
-            pass
+        # A row that Toad expanded keeps to a line
+        self.set_class(expanded and self._manual_expand, "-full-title")
+        self._update_header()
+        with suppress(NoMatches):
+            self._update_tail(self.query_one(ToolCallTail))
         if expanded:
             try:
                 tool_content = self.query_one("#tool-content", containers.VerticalGroup)

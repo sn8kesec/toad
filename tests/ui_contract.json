@@ -57,7 +57,7 @@
   "agent": ["object", null],
   "agent.thoughts": ["boolean", null],
   "tools": ["object", null],
-  "tools.expand": ["choices", "fail"],
+  "tools.expand": ["choices", "edits"],
   "shell": ["object", null],
   "shell.command": ["string", "/bin/sh"],
   "shell.command_start": ["text", "PS1=\"\""],

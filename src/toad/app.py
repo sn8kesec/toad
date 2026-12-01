@@ -712,13 +712,18 @@ class ToadApp(App, inherit_bindings=False):
 
     @on(events.TextSelected)
     async def on_text_selected(self) -> None:
+        from toad.widgets.flash import Flash
+
         if self.settings.get("ui.auto_copy", bool):
             if (selection := self.screen.get_selected_text()) is not None:
                 self.copy_to_clipboard(selection)
-                self.notify(
-                    "Copied selection to clipboard (see settings)",
-                    title="Automatic copy",
-                )
+                if (flash := self.screen.query_one_optional(Flash)) is not None:
+                    flash.flash("Copied selection to clipboard")
+                else:
+                    self.notify(
+                        "Copied selection to clipboard (see settings)",
+                        title="Automatic copy",
+                    )
 
     def _handle_exception(self, error: Exception) -> None:
         if self.crash_report_path is None:

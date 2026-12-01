@@ -247,9 +247,10 @@ SCHEMA: list[SchemaDict] = [
                 "title": "Tool call expand",
                 "help": "When should Toad expand tool calls?",
                 "type": "choices",
-                "default": "fail",
+                "default": "edits",
                 "choices": [
                     ("Never", "never"),
+                    ("Edits and failures", "edits"),
                     ("Always", "always"),
                     ("Success only", "success"),
                     ("Fail only", "fail"),

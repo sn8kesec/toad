@@ -323,7 +323,7 @@ def test_tool_call_hidden_diff_lazy_mount_and_update(project):
         assert len(call.query(DiffView)) == 1
         assert "updated_line" in screen_text(pilot.app)
 
-    drive(make_app(project, mode=None), steps)
+    drive(make_app(project, mode=None, tools={"expand": "never"}), steps)
 
 
 def test_tool_call_auto_expands_on_fail_when_not_manually_overridden(project):
@@ -635,8 +635,9 @@ def test_prune_keeps_pending_and_in_progress_tools_only(project):
                     "\n\n".join(f"fill {batch} line {index}" for index in range(25))
                 )
             )
+        # Not always in the same pass
         await wait_for(pilot, lambda: not first.is_attached)
-        assert not done.is_attached
+        await wait_for(pilot, lambda: not done.is_attached)
         assert pending.is_attached
         assert running.is_attached
 

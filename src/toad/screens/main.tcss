@@ -226,10 +226,10 @@ Conversation {
             #tool-content {
                 display: block;                
             }
-            ToolCallHeader {
-                text-wrap: wrap;
-                text-overflow: fold;
-            }
+        }
+        &.-full-title ToolCallHeader {
+            text-wrap: wrap;
+            text-overflow: fold;
         }
         
         ToolCallHeader {
