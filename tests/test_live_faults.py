@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from toad.acp import messages as acp_messages
-from toad.shell import RE_PLAIN_COMMAND, Shell
+from toad.shell import Shell
 from toad.widgets.conversation import Conversation
 from toad.widgets.project_directory_tree import ProjectDirectoryTree
 
@@ -142,20 +142,44 @@ SHELLS = [
 @pytest.mark.parametrize(
     "command, expected",
     [
-        ("zsh", True),
-        ("/bin/bash --norc -i", True),
-        ("$SHELL", True),
-        ("FOO=1 zsh", False),
-        ("zsh; true", False),
-        ("sleep 1 & zsh", False),
-        ("'/a b/zsh'", False),
+        ("zsh", "exec zsh"),
+        (" /bin/bash --norc -i ", "exec /bin/bash --norc -i"),
+        ("~/.local/bin/fish", "exec ~/.local/bin/fish"),
+        ("exec zsh -l", "exec zsh -l"),
+        ("$SHELL", None),
+        ("command zsh", None),
+        ("nix-shell", None),
+        ("sudo -u x zsh", None),
+        (". ./zsh", None),
+        ("FOO=1 zsh", None),
+        ("zsh; true", None),
+        ("sleep 1 & zsh", None),
+        ("'/a b/zsh'", None),
     ],
 )
-def test_plain_command(command, expected):
-    assert bool(RE_PLAIN_COMMAND.fullmatch(command)) is expected
+def test_command_that_starts_the_shell(project, monkeypatch, command, expected):
+    started: list[str] = []
+
+    async def create(command: str, **kwargs):
+        started.append(command)
+        raise OSError("not started")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_shell", create)
+
+    class Target:
+        def notify(self, *args, **kwargs) -> None:
+            pass
+
+        def post_message(self, message) -> None:
+            pass
+
+    shell = Shell(Target(), str(project), shell=command)
+    asyncio.run(shell.run())
+    assert started == [expected or command]
+    assert shell._has_shell_pid is (expected is not None)
 
 
-@pytest.mark.parametrize("command", [*SHELLS, "/bin/sh; true"])
+@pytest.mark.parametrize("command", [*SHELLS, "exec /bin/sh", "/bin/sh; true"])
 def test_command_in_the_foreground(project, monkeypatch, command):
     is_plain = ";" not in command
     monkeypatch.setattr(
@@ -164,6 +188,8 @@ def test_command_in_the_foreground(project, monkeypatch, command):
     # No startup files of the developer
     monkeypatch.setenv("HOME", str(project))
     monkeypatch.setenv("ZDOTDIR", str(project))
+    # Or zsh asks a new user
+    (project / ".zshrc").touch()
     # As when nothing was printed; a prompt or an echo may be
     monkeypatch.setattr(Conversation, "_terminal", None)
 
@@ -202,8 +228,9 @@ def test_command_in_the_foreground(project, monkeypatch, command):
             await wait_for(pilot, lambda: not shell.is_foreground_busy)
             await pilot.pause(0.3)
             assert not shell.is_foreground_busy
-            os.kill(int((project / "job.pid").read_text()), signal.SIGKILL)
         finally:
+            with suppress(OSError, ValueError):
+                os.kill(int((project / "job.pid").read_text()), signal.SIGKILL)
             if shell.master is not None:
                 # The commands, and then the shells
                 with suppress(OSError):

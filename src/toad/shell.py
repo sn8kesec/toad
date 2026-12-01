@@ -26,8 +26,10 @@ if TYPE_CHECKING:
 
 IS_MACOS = platform.system() == "Darwin"
 
-RE_PLAIN_COMMAND = re.compile(r"[\w./~$@%+,:-]+( +[\w./~$@%+,:-]+)*")
-"""A command and arguments, with no other shell syntax."""
+RE_SHELL_COMMAND = re.compile(
+    r"(?:exec +)?((?:[\w.~+-]*/)*\w*sh(?: +[\w./@%+,:-]+)*)"
+)
+"""The name of a shell and its arguments, with no other shell syntax."""
 
 
 def resize_pty(fd, cols, rows):
@@ -131,7 +133,7 @@ class Shell:
 
         This does not find what the shell runs in its own process group: a builtin
         such as `read`, a command substitution, or any command with no job control.
-        A program that starts the shell, and stays, makes the shell look like a command.
+        Nothing is found if the setting is more than the name of a shell and arguments.
         """
         master, pid = self.master, self._pid
         if master is None or pid is None:
@@ -252,10 +254,11 @@ class Shell:
                 env["TOAD"] = "1"
                 env["CLICOLOR"] = "1"
 
-                # `sh` may start the command as a child, or become it
-                shell = self.shell.strip()
-                if RE_PLAIN_COMMAND.fullmatch(shell):
-                    shell = f"exec {shell}"
+                # `sh` may start the command as a child, or become it. Anything but
+                # a shell could be a builtin, or a program that starts a shell.
+                shell = self.shell
+                if (match := RE_SHELL_COMMAND.fullmatch(shell.strip())) is not None:
+                    shell = f"exec {match[1]}"
                     self._has_shell_pid = True
 
                 def setup_pty():
