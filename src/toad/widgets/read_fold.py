@@ -10,6 +10,7 @@ from textual.reactive import var
 from textual.widgets import Static
 
 from toad.menus import MenuItem
+from toad.pill import pill
 from toad.widgets.tool_call import StatusRow, ToolCall
 
 MIN_READS = 3
@@ -57,12 +58,20 @@ class ReadFold(Static):
         self.update_members()
 
     def update_members(self) -> None:
-        """Show or hide the reads, and count them."""
+        """Show or hide the reads, and count them. The cursor stays on its block."""
+        from toad.widgets.conversation import Conversation
+
+        conversation: Conversation | None = None
+        with suppress(NoMatches):
+            conversation = self.query_ancestor(Conversation)
+        cursor_block = None if conversation is None else conversation.cursor_block
         self.members = [call for call in self.members if call.is_attached]
         for call in self.members:
             failed = (call.tool_call or {}).get("status") == "failed"
             call.display = self.expanded or failed
         self.update(self._get_row())
+        if conversation is not None:
+            conversation.keep_cursor_block(cursor_block, self)
 
     def _get_row(self) -> StatusRow:
         statuses = [
@@ -77,6 +86,8 @@ class ReadFold(Static):
             mark = Content("●")
         elif unfinished:
             mark = Content.styled("–", "dim")
+        elif "failed" in statuses:
+            mark = pill("failed", "$error-muted", "$error")
         else:
             mark = Content.styled("✓", "$text-success")
         icon = "▾ " if self.expanded else "▸ "
@@ -96,6 +107,7 @@ class ReadFold(Static):
             self.call_after_refresh(conversation.cursor.update_follow)
 
     def on_unmount(self) -> None:
+        # Pruning can keep a read that runs, which is shown on its own
         for call in self.members:
             call.display = True
 
@@ -120,5 +132,7 @@ class ReadFold(Static):
 
     def get_block_content(self, destination: str) -> str | None:
         return "\n".join(
-            str((call.tool_call or {}).get("title", "")) for call in self.members
+            f"{(call.tool_call or {}).get('title', '')} "
+            f"({(call.tool_call or {}).get('status') or 'pending'})"
+            for call in self.members
         )

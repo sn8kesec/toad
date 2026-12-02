@@ -9,7 +9,7 @@ from toad.widgets.agent_response import AgentResponse
 from toad.widgets.read_fold import ReadFold
 from toad.widgets.tool_call import ToolCall
 
-from test_ui_contract import drive, screen_text
+from test_ui_contract import drive
 from test_ui_contract import project  # noqa: F401
 from test_ui_conversation import lines
 from ui_support import make_app, wait_for
@@ -126,7 +126,15 @@ def test_failed_read_is_shown(project):
         await post(pilot, read(1), read(2), read(3, "failed"))
         shown = rows(pilot)
         assert shown[0].startswith("▸ Read 3 files, 1 failed")
+        assert shown[0].endswith("failed")
         assert "file3" in shown[1] and len(shown) == 2
+        # A read that fails after the row has ended
+        conversation = pilot.app.screen.conversation
+        await post(pilot, read(4), read(5), read(6))
+        await conversation.post(AgentResponse("Done"))
+        await post(pilot, update(4, status="failed"))
+        assert sum("Read 3 files, 1 failed" in row for row in rows(pilot)) == 2
+        assert any("file4" in row for row in rows(pilot))
 
     drive(make_app(project, mode=None), steps)
 
@@ -151,6 +159,46 @@ def test_cursor_stays_on_its_block(project):
         await post(pilot, read(3))
         fold = conversation.query_one(ReadFold)
         await wait_for(pilot, lambda: conversation.cursor_block is fold)
+
+    drive(make_app(project, mode=None), steps)
+
+
+@pytest.mark.parametrize("on_member", [False, True])
+def test_cursor_keeps_its_block_when_the_fold_opens(project, on_member):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        await post(pilot, read(1), read(2), read(3))
+        fold = conversation.query_one(ReadFold)
+        response = await conversation.post(AgentResponse("Done"))
+        await pilot.pause(0.2)
+        if on_member:
+            fold.expanded = True
+            await pilot.pause(0.2)
+        await pilot.press("alt+up")
+        await wait_for(pilot, lambda: conversation.cursor_block is response)
+        if on_member:
+            await pilot.press("alt+up")
+            await wait_for(pilot, lambda: conversation.cursor_block in fold.members)
+        fold.expanded = not fold.expanded
+        await pilot.pause(0.2)
+        expected = fold if on_member else response
+        assert conversation.cursor_block is expected
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_pruning_keeps_the_row_of_kept_reads(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        await conversation.post(AgentResponse("\n\n".join(["old"] * 40)))
+        await post(pilot, read(1), read(2), read(3))
+        fold = conversation.query_one(ReadFold)
+        fold.expanded = True
+        await pilot.pause(0.2)
+        await conversation.prune_window(3, 3)
+        await pilot.pause(0.2)
+        kept = [call for call in fold.members if call.is_attached]
+        assert fold.is_attached or not kept
 
     drive(make_app(project, mode=None), steps)
 

@@ -1253,6 +1253,12 @@ class Conversation(containers.Vertical):
                     self.call_after_refresh(
                         self._block_updated, existing_tool_call
                     )
+                # A read in an earlier row may fail late
+                from toad.widgets.read_fold import ReadFold
+
+                for fold in self.contents.query_children(ReadFold):
+                    if existing_tool_call in fold.members:
+                        fold.update_members()
         await self._fold_reads()
 
     async def _fold_reads(self) -> None:
@@ -1272,18 +1278,31 @@ class Conversation(containers.Vertical):
         reads.reverse()
         if fold is None and len(reads) < MIN_READS:
             return
+        if fold is not None and all(read in fold.members for read in reads):
+            return
         cursor_block = self.cursor_block
         if fold is None:
             fold = ReadFold()
             await self.contents.mount(fold, before=reads[0])
         fold.add(reads)
-        fold.update_members()
-        if cursor_block is not None:
-            # The block at the cursor may now be in the fold
-            target = cursor_block if cursor_block.display else fold
-            with suppress(ValueError):
-                self.cursor_offset = self.contents.displayed_children.index(target)
-                self.refresh_block_cursor()
+        self.keep_cursor_block(cursor_block, fold)
+
+    def keep_cursor_block(self, block: Widget | None, fold: Widget) -> None:
+        """Keep the cursor on a block after blocks were shown or hidden.
+
+        Args:
+            block: The block at the cursor before, if there was one.
+            fold: The block to go to if that one is hidden now.
+        """
+        if block is None:
+            return
+        target = block if block.display and block.is_attached else fold
+        try:
+            self.cursor_offset = self.contents.displayed_children.index(target)
+        except ValueError:
+            self._reset_block_cursor()
+        else:
+            self.refresh_block_cursor()
 
     @on(acp_messages.SessionTitle)
     @guarded
@@ -2052,6 +2071,18 @@ class Conversation(containers.Vertical):
                 )
                 top_margin = top
             prune_children.reverse()
+
+        # A row of reads stays while any of its reads does. The reads of a row that
+        # goes are shown again.
+        from toad.widgets.read_fold import ReadFold
+
+        pruned = set(prune_children)
+        prune_children = [
+            child
+            for child in prune_children
+            if not isinstance(child, ReadFold)
+            or all(member in pruned for member in child.members)
+        ]
 
         if not prune_children:
             return False
