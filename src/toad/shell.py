@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import suppress
 import os
+import re
 import asyncio
 import codecs
 import fcntl
@@ -24,6 +25,11 @@ if TYPE_CHECKING:
     from toad.widgets.conversation import Conversation
 
 IS_MACOS = platform.system() == "Darwin"
+
+RE_SHELL_COMMAND = re.compile(
+    r"(?:exec +)?((?:[\w.~+-]*/)*\w*sh(?: +[\w./@%+,:-]+)*)"
+)
+"""The name of a shell and its arguments, with no other shell syntax."""
 
 
 def resize_pty(fd, cols, rows):
@@ -83,6 +89,10 @@ class Shell:
 
         self._pid: int | None = None
         """Shell process id"""
+        self._has_shell_pid = False
+        """Is that the process of the shell, and not of one that started it?"""
+        self._has_sent = False
+        """Has a command been sent?"""
 
     @property
     def is_finished(self) -> bool:
@@ -117,6 +127,26 @@ class Shell:
         """
         return await asyncio.to_thread(self._is_busy)
 
+    @property
+    def is_foreground_busy(self) -> bool:
+        """Is a process other than the shell in the foreground of the terminal?
+
+        This does not find what the shell runs in its own process group: a builtin
+        such as `read`, a command substitution, or any command with no job control.
+        Nothing is found if the setting is more than the name of a shell and arguments.
+        A shell that starts another, and stays, makes that one look like a command.
+        """
+        master, pid = self.master, self._pid
+        if master is None or pid is None:
+            return False
+        if not (self._has_shell_pid and self._has_sent):
+            return False
+        try:
+            group = os.tcgetpgrp(master)
+            return group > 0 and group != os.getpgid(pid)
+        except OSError:
+            return False
+
     async def wait_for_ready(self) -> None:
         await self._ready_event.wait()
 
@@ -135,6 +165,7 @@ class Shell:
         except OSError:
             pass
 
+        self._has_sent = True
         get_pwd_command = f"{command};" + r'printf "\e]2025;$(pwd);\e\\"' + "\n"
         await self.write(get_pwd_command, hide_echo=True)
 
@@ -224,7 +255,12 @@ class Shell:
                 env["TOAD"] = "1"
                 env["CLICOLOR"] = "1"
 
+                # `sh` may start the command as a child, or become it. Anything but
+                # a shell could be a builtin, or a program that starts a shell.
                 shell = self.shell
+                if (match := RE_SHELL_COMMAND.fullmatch(shell.strip())) is not None:
+                    shell = f"exec {match[1]}"
+                    self._has_shell_pid = True
 
                 def setup_pty():
                     os.setsid()
