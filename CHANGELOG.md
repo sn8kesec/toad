@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.6.20+fork.1
+
+This is the first prerelease of the sn8kesec Toad fork. The GitHub tag is
+`v0.6.20-fork.1`. The installed package reports `0.6.20+fork.1` when you run
+`toad --version`.
+
+The approval prompt keeps your draft in focus. The transcript keeps your place
+when you scroll up. Use Ctrl+O for the agent's options and Ctrl+T to review
+changes. The review shows what the agent edited this turn and what differs
+from the last commit in the whole repository.
+
+### Install or return to upstream
+
+Install the fork from its GitHub tag with Python 3.14 after the prerelease is
+available. The same command replaces an existing uv tool install of Toad.
+
+```sh
+uv tool install --force --python 3.14 'batrachian-toad @ git+https://github.com/sn8kesec/toad.git@v0.6.20-fork.1'
+toad --version
+```
+
+To return to upstream Toad using uv, reinstall the upstream package from PyPI.
+
+```sh
+uv tool install --force --python 3.14 'batrachian-toad==0.6.20'
+```
+
+### Known limits
+
+- Toad sends one prompt at a time. If you press Enter during a turn, Toad
+  keeps the draft. Submit it again when the turn ends.
+- A lost agent connection ends the active turn. Session reopening depends on
+  the agent's ACP support. This preview has no message queue or reconnect flow.
+- The working-tree review compares the working copy to the last commit. If
+  both staged and unstaged changes affect a file, the review generally shows
+  the working copy. Use Git to inspect the index separately.
+- Read groups, the session and launcher redesigns, and image attachments
+  are outside this preview.
+
 ### Changed
 
 - Style tweak for compact prompt
