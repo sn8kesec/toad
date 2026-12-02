@@ -1,16 +1,18 @@
 
 Note,MarkdownNote {    
-    padding: 0 1 0 0;
+    padding: 0 1 0 1;
     &.about MarkdownTable {
         # Make the tables compact in /about
         width: auto;
     }
     &.-error {
+        # The border takes the first cell
+        padding: 0 1 0 0;
         border: round $error;
     }    
     &.-stop-reason {        
         border: round $error 50%;        
-        padding: 0 1;
+        padding: 0 1 0 0;
         MarkdownH2 {           
             margin: 1 0 1 0;
         }
@@ -116,7 +118,6 @@ Conversation {
     #cursor-container {            
         height: auto;
         width: 1;                    
-        color: $foreground 7%;            
                 
         &> Cursor {
             height: 0;            
@@ -132,7 +133,7 @@ Conversation {
 
     AgentResponse {         
         min-height: 1;        
-        padding: 0 0 0 0;       
+        padding: 0 0 0 1;       
         overflow-x: auto;
         scrollbar-size-horizontal: 0;
         layout: stream;
@@ -152,10 +153,9 @@ Conversation {
         background: transparent;
         color: $ui-muted;
         min-height: 2;
+        # With no border at the left, the title starts at the second cell
         margin: 1 1 1 0;
-        padding: 0 1 0 2;
-        # The same geometry with and without focus
-        border-left: blank transparent;
+        padding: 0 1 0 1;
         border-top: blank transparent;
         border-title-color: $ui-muted;
         border-title-style: bold;
@@ -174,17 +174,26 @@ Conversation {
         }
         overflow-y: hidden;
 
+        &.-collapsed {
+            # The title. A stream layout knows no height but these.
+            max-height: 1;
+            min-height: 1;
+            &>* {
+                display: none;
+            }
+        }
+
         &.-maximized {
             overflow-y: auto;
             max-height: 100h;
             margin: 1 2;
             scrollbar-visibility: visible;
             &>* {                
+                display: block;
                 padding-right: 1;
             }
         }
         &:focus {
-            border-left: outer $ui-focus;
             border-top: blank transparent;
             border-title-color: $ui-focus;
         }

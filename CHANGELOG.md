@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Show the running tool and the time of the turn in a line above the prompt; quotes remain a setting
 - Name a session by the title from the agent, unless it was renamed
 - Show the agent's model and effort, and change any option of the agent with ctrl+o
+- A finished thought is one line, which a click or space expands
+- Messages, thoughts, tool calls and notes have one left edge, and the rail is only beside the selected block
 - Ctrl+C stops a foreground shell command that has printed nothing, if the shell setting is the name of a shell with job control, and arguments
 - Edits are expanded by default, and show how many lines they add and remove; "Tool call expand" in settings has the earlier choices
 - A running command shows its last three lines and its time, and a finished one how long it took and how many lines it printed
@@ -25,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Show how many new blocks there are below, for a reader who scrolled up
 - Output does not move the block at the cursor, and leaving a terminal does not move a reader
 - A late update does not bring back a tool call that was removed
-- Agent thoughts are shown in full, without a scrollbar of their own
+- Agent thoughts have no scrollbar of their own
 - Agent logs have timestamps, are limited in size and age, and leave out account details
 - Record where the app was when it stops responding, in a `stalls` log
 - Ask before an agent reads or writes a file outside the project with the ACP file methods

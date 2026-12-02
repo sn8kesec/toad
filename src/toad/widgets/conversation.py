@@ -14,7 +14,6 @@ from time import monotonic
 
 from typing import Callable, Any
 
-from rich.segment import Segment
 
 from textual import log, on, work
 from textual.app import ComposeResult
@@ -26,6 +25,7 @@ from textual.binding import Binding
 from textual.content import Content
 from textual.geometry import clamp
 from textual.css.query import NoMatches
+from textual.dom import NoScreen
 from textual.widget import Widget
 from textual.widgets import Static
 from textual.widgets.markdown import MarkdownBlock, MarkdownFence
@@ -33,7 +33,6 @@ from textual.geometry import Offset, Spacing, Region
 from textual.reactive import var
 from textual.layouts.grid import GridLayout
 from textual.layout import WidgetPlacement
-from textual.strip import Strip
 
 
 from toad import jsonrpc, messages
@@ -264,13 +263,7 @@ class ContentsGrid(containers.Grid):
 
 
 class CursorContainer(containers.Vertical):
-    def render_lines(self, crop: Region) -> list[Strip]:
-        rich_style = self.visual_style.rich_style
-        strips = [Strip([Segment("▌", rich_style)], cell_length=1)] * crop.height
-        if crop.y == 0 and strips:
-            strips[0] = Strip([Segment(" ", rich_style)], cell_length=1)
-
-        return strips
+    BLANK = True
 
 
 class Window(containers.VerticalScroll):
@@ -451,7 +444,7 @@ class Conversation(containers.Vertical):
         self._has_turn_status = False
         """Is the turn status shown for this turn, in place of `_loading`?"""
         self._agent_response: AgentResponse | None = None
-        self._agent_thought: AgentThought | None = None
+        self._current_thought: AgentThought | None = None
         self._agent_data = agent
         self._agent_session_id = agent_session_id
         self._session_pk = session_pk
@@ -488,6 +481,25 @@ class Conversation(containers.Vertical):
         """Has a prompt been accepted that the agent has not finished with?"""
         self._reported_errors: set[tuple[str, str]] = set()
         """Unexpected errors already shown, so each is shown once."""
+
+    @property
+    def _has_reader(self) -> bool:
+        """Does the user read or select what is on screen, and not follow the end?"""
+        try:
+            return not self._is_following_bottom or bool(self.screen.selections)
+        except (NoMatches, NoScreen):
+            return False
+
+    @property
+    def _agent_thought(self) -> AgentThought | None:
+        """The thought that the agent adds to, which is finished when it is replaced."""
+        return self._current_thought
+
+    @_agent_thought.setter
+    def _agent_thought(self, thought: AgentThought | None) -> None:
+        if (current := self._current_thought) is not None and current is not thought:
+            current.finish(keep_open=self._has_reader)
+        self._current_thought = thought
 
     def update_title(self) -> None:
         """Update the screen title."""
@@ -789,6 +801,9 @@ class Conversation(containers.Vertical):
             if (cursor_block := self.cursor_block) is None:
                 return False
             elif isinstance(cursor_block, ExpandProtocol):
+                if cursor_block is self._agent_thought:
+                    # The agent adds to it
+                    return None if action == "expand_block" else False
                 if action == "expand_block":
                     return False if cursor_block.is_block_expanded() else True
                 else:
