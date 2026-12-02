@@ -18,32 +18,59 @@ class FileChange:
 
 @dataclass
 class TurnChanges:
-    """Changes of the edits that completed in a turn, by file."""
+    """Changes of the calls with diffs that completed in a turn.
 
-    files: dict[str, FileChange] = field(default_factory=dict)
+    Any call with a diff counts, whatever its kind.
+    """
 
-    def add(self, tool_call: protocol.ToolCall) -> None:
-        """Add the diffs of a tool call that completed.
+    _calls: dict[str, list[tuple[str, str | None, str]]] = field(default_factory=dict)
+    """Diffs of each call, in the order the calls began"""
+
+    def begin(self, call_id: str) -> None:
+        """A call was seen, which sets its place in the order."""
+        self._calls.setdefault(call_id, [])
+
+    def add(self, call_id: str, tool_call: protocol.ToolCall) -> None:
+        """Set the diffs of a call that completed. A later update replaces them.
 
         Args:
+            call_id: ID of the call.
             tool_call: The tool call.
         """
+        diffs: list[tuple[str, str | None, str]] = []
         for content in tool_call.get("content", None) or []:
             match content:
                 case {"type": "diff", "path": str(path), "newText": str(new_text)}:
                     old_text = content.get("oldText")
                     old_text = old_text if isinstance(old_text, str) else None
-                    if (change := self.files.get(path)) is None:
-                        self.files[path] = FileChange(path, old_text, new_text)
-                    else:
-                        # From the first text before to the last after
-                        change.after = new_text
+                    diffs.append((path, old_text, new_text))
+        self._calls[call_id] = diffs
+
+    @property
+    def files(self) -> list[FileChange]:
+        """Changes by file, from the text before the first edit to the text after the last.
+
+        An edit whose text before is not the text after the edit before it, as when
+        an agent sends part of a file, is a change of its own.
+        """
+        changes: list[FileChange] = []
+        last: dict[str, FileChange] = {}
+        for diffs in self._calls.values():
+            for path, before, after in diffs:
+                change = last.get(path)
+                if change is not None and (before or "") == change.after:
+                    change.after = after
+                else:
+                    last[path] = change = FileChange(path, before, after)
+                    changes.append(change)
+        # A file that the turn put back as it was
+        return [change for change in changes if (change.before or "") != change.after]
 
     @property
     def counts(self) -> tuple[int, int] | None:
         """Lines added and removed, or `None` if that would take long to count."""
         added = removed = 0
-        for change in self.files.values():
+        for change in self.files:
             if (counts := diff_counts(change.before or "", change.after)) is None:
                 return None
             added += counts[0]

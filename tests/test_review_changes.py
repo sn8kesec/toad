@@ -29,18 +29,59 @@ def edit(number: int, status: str, *diffs: tuple[str, str | None, str]):
     return acp_messages.ToolCall(call)
 
 
-def test_changes_from_first_text_to_last():
+def changes_of(*calls) -> TurnChanges:
     changes = TurnChanges()
-    for call in (
+    for call in calls:
+        changes.add(call.tool_call["toolCallId"], call.tool_call)
+    return changes
+
+
+def files(changes: TurnChanges) -> list[tuple[str, str | None, str]]:
+    return [(change.path, change.before, change.after) for change in changes.files]
+
+
+def test_changes_from_first_text_to_last():
+    changes = changes_of(
         edit(1, "completed", ("a.py", "1\n2\n", "1\nx\n"), ("b.py", None, "new\n")),
         edit(2, "completed", ("a.py", "1\nx\n", "1\ny\nz\n")),
-    ):
-        changes.add(call.tool_call)
-    assert {path: (c.before, c.after) for path, c in changes.files.items()} == {
-        "a.py": ("1\n2\n", "1\ny\nz\n"),
-        "b.py": (None, "new\n"),
-    }
+    )
+    assert files(changes) == [("a.py", "1\n2\n", "1\ny\nz\n"), ("b.py", None, "new\n")]
     assert changes.counts == (3, 1)
+
+
+def test_order_is_the_order_the_calls_began():
+    changes = TurnChanges()
+    changes.begin("edit-1")
+    changes.begin("edit-2")
+    for call in (
+        edit(2, "completed", ("a.py", "b\n", "c\n")),
+        edit(1, "completed", ("a.py", "a\n", "b\n")),
+    ):
+        changes.add(call.tool_call["toolCallId"], call.tool_call)
+    assert files(changes) == [("a.py", "a\n", "c\n")]
+
+
+def test_parts_of_a_file_are_changes_of_their_own():
+    changes = changes_of(
+        edit(1, "completed", ("a.py", "one", "two")),
+        edit(2, "completed", ("a.py", "three", "four")),
+    )
+    assert files(changes) == [("a.py", "one", "two"), ("a.py", "three", "four")]
+
+
+def test_file_put_back_is_not_a_change():
+    changes = changes_of(
+        edit(1, "completed", ("a.py", "a\n", "b\n")),
+        edit(2, "completed", ("a.py", "b\n", "a\n")),
+    )
+    assert files(changes) == []
+
+
+def test_later_diff_of_a_call_replaces_its_first():
+    changes = changes_of(edit(1, "completed"))
+    assert files(changes) == []
+    changes.add("edit-1", edit(1, "completed", ("a.py", "", "x\n")).tool_call)
+    assert files(changes) == [("a.py", "", "x\n")]
 
 
 async def turn(pilot, *calls) -> tuple:
@@ -70,7 +111,46 @@ def test_row_counts_completed_edits(project):
         )
         (row,) = conversation.query(ChangesRow)
         assert "Changed 2 files +3 −1" in screen_text(pilot.app)
-        assert list(row.changes.files) == ["a.py", "b.py"]
+        assert [change.path for change in row.changes.files] == ["a.py", "b.py"]
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_diff_after_completion_on_the_wire(project, tmp_path):
+    """The agent merges updates, so a diff may come after the status."""
+    from test_ui_approval_safety import make_agent
+
+    async def steps(pilot) -> None:
+        conversation, agent = await with_agent(pilot)
+        acp = make_agent(tmp_path, conversation)
+        await type_text(pilot, "go")
+        await pilot.press("enter")
+        await wait_for(pilot, lambda: conversation.turn == "agent")
+        base = {"toolCallId": "edit-1", "kind": "edit"}
+        diff = {"type": "diff", "path": "a.py", "oldText": "a\n", "newText": "b\n"}
+        for update in (
+            {"sessionUpdate": "tool_call", "title": "Edit", "status": "in_progress", **base},
+            {"sessionUpdate": "tool_call_update", "status": "completed", **base},
+            {"sessionUpdate": "tool_call_update", "content": [diff], **base},
+        ):
+            acp.rpc_session_update("s", update)
+        await pilot.pause(0.3)
+        agent.finish.set()
+        await wait_for(pilot, lambda: conversation.query(ChangesRow))
+        assert "Changed 1 file +1 −1" in screen_text(pilot.app)
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_clear_forgets_the_changes(project):
+    async def steps(pilot) -> None:
+        conversation, agent = await turn(pilot, edit(1, "completed", ("a.py", "", "x\n")))
+        await type_text(pilot, "/toad:clear")
+        await pilot.press("enter")
+        await pilot.press("enter")
+        await wait_for(pilot, lambda: not conversation.query(ChangesRow))
+        await pilot.press("ctrl+t")
+        await wait_for(pilot, lambda: "No changes to review" in screen_text(pilot.app))
 
     drive(make_app(project, mode=None), steps)
 

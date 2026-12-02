@@ -434,7 +434,12 @@ class ReviewScreen(ToadScreen[None]):
             yield ToolScroll(id="tool-container")
         yield Footer()
 
-    async def on_mount(self) -> None:
+    def on_mount(self) -> None:
+        self._add_diffs()
+
+    @work
+    async def _add_diffs(self) -> None:
+        """Add the diffs one at a time, so the screen is used while they are made."""
         from toad.widgets.diff_view import make_diff
 
         for index, (path, before, after) in enumerate(self.diffs):
@@ -443,8 +448,14 @@ class ReviewScreen(ToadScreen[None]):
             diff_view = make_diff(shown, shown, before, after, id=option_id, outside=outside)
             await diff_view.prepare()
             await self.tool_container.mount(diff_view)
-            self.navigator.add_option(Option(Content(visible(shown)), option_id))
-        self.navigator.highlighted = 0
+            label = Content(visible(shown))
+            if outside:
+                label = Content.assemble(
+                    label, "\n", ("outside project", "bold $text-warning")
+                )
+            self.navigator.add_option(Option(label, option_id))
+            if index == 0:
+                self.navigator.highlighted = 0
 
     @on(OptionList.OptionHighlighted)
     def on_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:

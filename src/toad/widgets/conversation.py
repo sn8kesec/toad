@@ -453,8 +453,7 @@ class Conversation(containers.Vertical):
         self._turn_changes = TurnChanges()
         """What the edits of this turn changed"""
         self._last_changes: TurnChanges | None = None
-        self._turn_changes_calls: set[str] = set()
-        """Calls whose changes are counted"""
+        """What the edits of the last turn with edits changed"""
         """What the edits of the last turn with edits changed"""
         self._has_turn_status = False
         """Is the turn status shown for this turn, in place of `_loading`?"""
@@ -1056,7 +1055,6 @@ class Conversation(containers.Vertical):
         try:
             self.turn = "agent"
             self._turn_changes = TurnChanges()
-            self._turn_changes_calls = set()
             # Calls replayed from an earlier session
             self._abandon_tool_calls()
             stop_reason = await self.agent.send_prompt(prompt)
@@ -1109,8 +1107,6 @@ class Conversation(containers.Vertical):
         self._turn_count += 1
 
         if self._turn_changes.files:
-            from toad.widgets.changes_row import ChangesRow
-
             self._last_changes = self._turn_changes
             await self.post(ChangesRow(self._turn_changes))
         self._turn_changes = TurnChanges()
@@ -1257,11 +1253,11 @@ class Conversation(containers.Vertical):
             tool_id, tool_call.get("title"), tool_call.get("status")
         )
 
-        if tool_call.get("status") == "completed" and self.turn == "agent":
-            # A call is complete once, and its diffs are as the agent made them
-            if tool_id not in self._turn_changes_calls:
-                self._turn_changes_calls.add(tool_id)
-                self._turn_changes.add(tool_call)
+        # A call that completes after the turn, or is replayed, is not counted
+        if self.turn == "agent":
+            self._turn_changes.begin(tool_id)
+            if tool_call.get("status") == "completed":
+                self._turn_changes.add(tool_id, tool_call)
 
         if tool_call.get("status", None) in (None, "completed"):
             self._agent_thought = None
@@ -2406,10 +2402,7 @@ class Conversation(containers.Vertical):
         count = len(changes.files)
         self.app.push_screen(
             ReviewScreen(
-                [
-                    (change.path, change.before, change.after)
-                    for change in changes.files.values()
-                ],
+                [(change.path, change.before, change.after) for change in changes.files],
                 f"what the agent changed in {count} file{'' if count == 1 else 's'}",
                 project_path=Path(self.project_path),
             )
@@ -2474,6 +2467,9 @@ class Conversation(containers.Vertical):
                     severity="error",
                 )
                 return True
+            if not line_count:
+                # Its row is gone
+                self._last_changes = None
             if await self.prune_window(line_count, line_count) and not line_count:
                 self.call_later(self.window.anchor)
             return True

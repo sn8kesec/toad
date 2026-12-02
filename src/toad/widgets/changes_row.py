@@ -60,4 +60,4 @@ class ChangesRow(Static):
         yield from ()
 
     def get_block_content(self, destination: str) -> str | None:
-        return "\n".join(self.changes.files)
+        return "\n".join(change.path for change in self.changes.files)
