@@ -59,6 +59,8 @@ from toad.widgets.throbber import Throbber
 from toad.widgets.turn_status import TurnStatus
 from toad.widgets.user_input import UserInput
 from toad.session_tracker import DEFAULT_TITLE
+from toad.turn_changes import TurnChanges
+from toad.widgets.changes_row import ChangesRow
 from toad.shell import Shell, CurrentWorkingDirectoryChanged
 from toad.slash_command import SlashCommand
 from toad.protocol import BlockProtocol, MenuProtocol, ExpandProtocol
@@ -388,6 +390,13 @@ class Conversation(containers.Vertical):
             show=False,
         ),
         Binding(
+            "ctrl+t",
+            "review_changes",
+            "Review",
+            tooltip="Review the changes of the last turn",
+            show=False,
+        ),
+        Binding(
             "ctrl+c",
             "interrupt",
             "Interrupt",
@@ -441,6 +450,10 @@ class Conversation(containers.Vertical):
         self.agent_slash_commands: list[SlashCommand] = []
         self.terminals: dict[str, TerminalTool] = {}
         self._loading: Loading | None = None
+        self._turn_changes = TurnChanges()
+        """What the edits of this turn changed"""
+        self._last_changes: TurnChanges | None = None
+        """What the edits of the last turn with edits changed"""
         self._has_turn_status = False
         """Is the turn status shown for this turn, in place of `_loading`?"""
         self._agent_response: AgentResponse | None = None
@@ -1040,6 +1053,7 @@ class Conversation(containers.Vertical):
         self.busy_count += 1
         try:
             self.turn = "agent"
+            self._turn_changes = TurnChanges()
             # Calls replayed from an earlier session
             self._abandon_tool_calls()
             stop_reason = await self.agent.send_prompt(prompt)
@@ -1090,6 +1104,11 @@ class Conversation(containers.Vertical):
             self.prompt.project_directory_updated()
 
         self._turn_count += 1
+
+        if self._turn_changes.files:
+            self._last_changes = self._turn_changes
+            await self.post(ChangesRow(self._turn_changes))
+        self._turn_changes = TurnChanges()
 
         self.post_message(messages.SessionUpdate(state="idle"))
 
@@ -1232,6 +1251,12 @@ class Conversation(containers.Vertical):
         self.turn_status.update_tool(
             tool_id, tool_call.get("title"), tool_call.get("status")
         )
+
+        # A call that completes after the turn, or is replayed, is not counted
+        if self.turn == "agent":
+            self._turn_changes.begin(tool_id)
+            if tool_call.get("status") == "completed":
+                self._turn_changes.add(tool_id, tool_call)
 
         if tool_call.get("status", None) in (None, "completed"):
             self._agent_thought = None
@@ -1728,6 +1753,7 @@ class Conversation(containers.Vertical):
     def _build_slash_commands(self) -> list[SlashCommand]:
         slash_commands = [
             SlashCommand("/toad:about", "About Toad"),
+            SlashCommand("/toad:review", "Review the changes of the last turn"),
             SlashCommand(
                 "/toad:clear",
                 "Clear conversation window",
@@ -2357,6 +2383,34 @@ class Conversation(containers.Vertical):
 
         webbrowser.open(f"file:///{svg_path}")
 
+    def action_review_changes(self) -> None:
+        """Show the changes of the last turn with edits."""
+        changes = self._last_changes
+        # A row that was cleared away takes its changes with it
+        if changes is None or not any(
+            row.changes is changes for row in self.contents.query_children(ChangesRow)
+        ):
+            self.flash("No changes to review yet")
+            return
+        self._open_review(changes)
+
+    @on(ChangesRow.Open)
+    def on_changes_row_open(self, message: ChangesRow.Open) -> None:
+        message.stop()
+        self._open_review(message.changes)
+
+    def _open_review(self, changes: TurnChanges) -> None:
+        from toad.screens.permissions import ReviewScreen
+
+        count = changes.file_count
+        self.app.push_screen(
+            ReviewScreen(
+                [(change.path, change.before, change.after) for change in changes.files],
+                f"what the agent changed in {count} file{'' if count == 1 else 's'}",
+                project_path=Path(self.project_path),
+            )
+        )
+
     async def action_options(self) -> None:
         self.prompt.option_picker.open()
 
@@ -2403,6 +2457,9 @@ class Conversation(containers.Vertical):
                 title="/toad:about",
             )
             return True
+        elif command == "toad:review":
+            self.action_review_changes()
+            return True
         elif command == "toad:clear":
             try:
                 line_count = max(0, int(parameters) if parameters.strip() else 0)
@@ -2413,6 +2470,9 @@ class Conversation(containers.Vertical):
                     severity="error",
                 )
                 return True
+            if not line_count:
+                # Its row is gone
+                self._last_changes = None
             if await self.prune_window(line_count, line_count) and not line_count:
                 self.call_later(self.window.anchor)
             return True

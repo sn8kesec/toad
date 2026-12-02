@@ -377,6 +377,109 @@ class PermissionsScreen(ToadScreen[Answer | None]):
         self.navigator.action_cursor_up()
 
 
+class ReviewScreen(ToadScreen[None]):
+    """The changes that an agent made, which may only be read."""
+
+    BINDING_GROUP_TITLE = "Review"
+    AUTO_FOCUS = "#navigator"
+    CSS_PATH = "permissions.tcss"
+    BINDINGS = [
+        Binding("escape", "dismiss", "Close"),
+        Binding("j", "next", "Next", show=False),
+        Binding("k", "previous", "Previous", show=False),
+    ]
+
+    tool_container = getters.query_one("#tool-container", containers.VerticalScroll)
+    navigator = getters.query_one("#navigator", OptionList)
+
+    def __init__(
+        self,
+        diffs: list[tuple[str, str | None, str]],
+        title: str,
+        *,
+        project_path: Path | None = None,
+    ) -> None:
+        """
+
+        Args:
+            diffs: The path, text before or `None` for a new file, and text after.
+            title: Says what the changes are.
+            project_path: Project directory, used to show relative paths.
+        """
+        super().__init__()
+        self.diffs = diffs
+        self.review_title = title
+        self.project_path = project_path
+
+    def compose(self) -> ComposeResult:
+        with containers.Grid(classes="top"):
+            yield DiffViewSelect(
+                [
+                    ("Unified diff", "unified"),
+                    ("Split diff", "split"),
+                    ("Auto diff", "auto"),
+                ],
+                value=self.app.settings.get("diff.view", str)
+                if isinstance(self.app, ToadApp)
+                else "auto",
+                allow_blank=False,
+                id="diff-select",
+            )
+            yield Static(
+                Content.assemble(("Review", "bold"), " ", self.review_title),
+                id="instructions",
+            )
+            with containers.Vertical(id="nav-container"):
+                yield ChangesOptionList(id="navigator")
+            yield ToolScroll(id="tool-container")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self._add_diffs()
+
+    @work
+    async def _add_diffs(self) -> None:
+        """Add the diffs one at a time, so the screen is used while they are made."""
+        from toad.widgets.diff_view import make_diff
+
+        for index, (path, before, after) in enumerate(self.diffs):
+            option_id = f"item-{index}"
+            shown, outside = get_display_path(path, self.project_path)
+            diff_view = make_diff(shown, shown, before, after, id=option_id, outside=outside)
+            # The layout chosen while the diffs are added
+            layout = self.query_one("#diff-select", Select).value
+            diff_view.auto_split = layout == "auto"
+            diff_view.split = layout == "split"
+            await diff_view.prepare()
+            await self.tool_container.mount(diff_view)
+            label = Content(visible(shown))
+            if outside:
+                label = Content.assemble(
+                    label, "\n", ("outside project", "bold $text-warning")
+                )
+            self.navigator.add_option(Option(label, option_id))
+            if index == 0:
+                self.navigator.highlighted = 0
+
+    @on(OptionList.OptionHighlighted)
+    def on_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        self.tool_container.query_one(f"#{event.option_id}").scroll_visible(top=True)
+
+    @on(Select.Changed, "#diff-select")
+    def on_diff_select(self, event: Select.Changed) -> None:
+        from textual_diff_view import DiffView
+
+        for diff_view in self.query(DiffView):
+            diff_view.auto_split = event.value == "auto"
+            diff_view.split = event.value == "split"
+
+    def action_next(self) -> None:
+        self.navigator.action_cursor_down()
+
+    def action_previous(self) -> None:
+        self.navigator.action_cursor_up()
+
+
 if __name__ == "__main__":
     SOURCE1 = '''\
 def loop_first(values: Iterable[T]) -> Iterable[tuple[bool, T]]:
