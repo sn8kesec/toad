@@ -130,13 +130,14 @@ def test_failed_read_is_shown(project):
         assert "file3" in shown[1] and len(shown) == 2
         # A read that fails after the row has ended
         conversation = pilot.app.screen.conversation
+        await conversation.post(AgentResponse("Next"))
         await post(pilot, read(4), read(5), read(6))
         await conversation.post(AgentResponse("Done"))
         await post(pilot, update(4, status="failed"))
         first, second = conversation.query(ReadFold)
         assert second._get_row().plain.startswith("▸ Read 3 files, 1 failed")
         failed = [call for call in second.members if call.display]
-        assert [call.id for call in failed] == ["read-4"]
+        assert [call.tool_call["toolCallId"] for call in failed] == ["read-4"]
 
     drive(make_app(project, mode=None), steps)
 
