@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Show the running tool and the time of the turn in a line above the prompt; quotes remain a setting
 - Name a session by the title from the agent, unless it was renamed
 - Show the agent's model and effort, and change any option of the agent with ctrl+o
+- Ctrl+C stops a foreground shell command that has printed nothing, if the shell setting is the name of a shell with job control, and arguments
 - Edits are expanded by default, and show how many lines they add and remove; "Tool call expand" in settings has the earlier choices
 - A running command shows its last three lines and its time, and a finished one how long it took and how many lines it printed
 - Titles of tool calls are one line with paths relative to the project, and a call with no result shows – at the end of the turn
