@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Show the running tool and the time of the turn in a line above the prompt; quotes remain a setting
 - Name a session by the title from the agent, unless it was renamed
 - Show the agent's model and effort, and change any option of the agent with ctrl+o
+- Three or more reads in a row are one row, such as "Read 9 files", which a click or space expands
 - A finished thought is one line, which a click or space expands
 - Messages, thoughts, tool calls and notes have one left edge, and the rail is only beside the selected block
 - Ctrl+C stops a foreground shell command that has printed nothing, if the shell setting is the name of a shell with job control, and arguments

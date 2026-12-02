@@ -1253,6 +1253,37 @@ class Conversation(containers.Vertical):
                     self.call_after_refresh(
                         self._block_updated, existing_tool_call
                     )
+        await self._fold_reads()
+
+    async def _fold_reads(self) -> None:
+        """Fold the reads in a row at the end of the conversation into one row."""
+        from toad.widgets.read_fold import MIN_READS, ReadFold, is_read
+
+        reads: list[ToolCall] = []
+        fold: ReadFold | None = None
+        for child in reversed(self.contents.children):
+            if isinstance(child, ReadFold):
+                fold = child
+                break
+            if is_read(child):
+                reads.append(child)
+            elif child.display:
+                break
+        reads.reverse()
+        if fold is None and len(reads) < MIN_READS:
+            return
+        cursor_block = self.cursor_block
+        if fold is None:
+            fold = ReadFold()
+            await self.contents.mount(fold, before=reads[0])
+        fold.add(reads)
+        fold.update_members()
+        if cursor_block is not None:
+            # The block at the cursor may now be in the fold
+            target = cursor_block if cursor_block.display else fold
+            with suppress(ValueError):
+                self.cursor_offset = self.contents.displayed_children.index(target)
+                self.refresh_block_cursor()
 
     @on(acp_messages.SessionTitle)
     @guarded
@@ -1933,8 +1964,12 @@ class Conversation(containers.Vertical):
         """Give up on tool calls that have no result, which allows pruning them."""
         from toad.widgets.tool_call import ToolCall
 
+        from toad.widgets.read_fold import ReadFold
+
         for tool_call in self.contents.query_children(ToolCall):
             tool_call.abandoned = True
+        for fold in self.contents.query_children(ReadFold):
+            fold.update_members()
 
     def _reset_block_cursor(self) -> None:
         self.cursor_offset = -1
