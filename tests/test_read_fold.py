@@ -133,8 +133,10 @@ def test_failed_read_is_shown(project):
         await post(pilot, read(4), read(5), read(6))
         await conversation.post(AgentResponse("Done"))
         await post(pilot, update(4, status="failed"))
-        assert sum("Read 3 files, 1 failed" in row for row in rows(pilot)) == 2
-        assert any("file4" in row for row in rows(pilot))
+        first, second = conversation.query(ReadFold)
+        assert second._get_row().plain.startswith("▸ Read 3 files, 1 failed")
+        failed = [call for call in second.members if call.display]
+        assert [call.id for call in failed] == ["read-4"]
 
     drive(make_app(project, mode=None), steps)
 
