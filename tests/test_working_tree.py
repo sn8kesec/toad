@@ -76,8 +76,56 @@ def test_against_the_last_commit(repo):
         "moved.py": ("moved.py\n", "", ""),
         "renamed.py": (None, "moved.py\n", ""),
         "untracked.py": (None, "u\n", ""),
-        "binary.bin": (None, "", "Binary or large file"),
+        "binary.bin": (None, "", "Binary file"),
     }
+
+
+def test_what_a_commit_would_record(repo, tmp_path):
+    outside = tmp_path / "secret.txt"
+    outside.write_text("secret\n")
+    (repo / "masked.py").write_text("a\n")
+    (repo / "empty.py").write_text("")
+    (repo / "mode.sh").write_text("x\n")
+    (repo / "link").symlink_to("masked.py")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "one")
+    # Staged, then put back in the working copy
+    (repo / "masked.py").write_text("b\n")
+    git(repo, "add", "masked.py")
+    (repo / "masked.py").write_text("a\n")
+    (repo / "empty.py").unlink()
+    (repo / "mode.sh").chmod(0o755)
+    (repo / "link").unlink()
+    (repo / "link").symlink_to(outside)
+    (repo / "new-link").symlink_to(outside)
+    found = changes(repo)
+    assert found["masked.py"] == ("a\n", "b\n", "")
+    assert found["empty.py"] == (None, "", "Deleted")
+    assert found["mode.sh"] == (None, "", "Mode 100644 is now 100755")
+    # A link is where it points, and never what it points to
+    assert found["link"] == ("masked.py", str(outside), "")
+    assert found["new-link"] == (None, str(outside), "")
+
+
+def test_failure_of_git_is_not_a_missing_repository(repo, monkeypatch):
+    from toad import working_tree
+
+    run = working_tree._Git.run
+
+    def failing(self, *args, **kwargs):
+        return None if args[0] == "status" else run(self, *args, **kwargs)
+
+    monkeypatch.setattr(working_tree._Git, "run", failing)
+    tree = read_working_tree(repo)
+    assert tree is not None and tree.error and tree.changes == []
+
+
+def test_path_of_the_repository_ends_in_a_space(tmp_path):
+    root = tmp_path / "repo "
+    root.mkdir()
+    git(root, "init", "-q")
+    (root / "a.py").write_text("a\n")
+    assert list(changes(root)) == ["a.py"]
 
 
 def test_whole_repository_from_a_folder_in_it(repo):
@@ -97,7 +145,8 @@ def test_review_lists_the_turn_and_the_tree(project):
         await wait_for(pilot, lambda: isinstance(pilot.app.screen, ReviewScreen))
         await wait_for(pilot, lambda: "dirty.py" in screen_text(pilot.app))
         text = screen_text(pilot.app)
-        assert "This turn" in text and "No changes" in text
+        listed = [str(option.prompt) for option in pilot.app.screen.navigator.options]
+        assert listed[:2] == ["This turn", "No changes"]
         assert "Working tree (whole repository)" in text
 
     drive(make_app(project, mode=None), steps)

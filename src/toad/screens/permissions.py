@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 from typing import Any, Callable
 
@@ -445,8 +446,6 @@ class ReviewScreen(ToadScreen[None]):
     @work
     async def _add_diffs(self) -> None:
         """Add the diffs one at a time, so the screen is used while they are made."""
-        import asyncio
-
         from toad.working_tree import read_working_tree
 
         if self.working_tree:
@@ -464,8 +463,18 @@ class ReviewScreen(ToadScreen[None]):
                 return
             # It has work from before the turn, too
             self._add_heading("Working tree (whole repository)")
+            if tree.error:
+                self._add_heading(tree.error, muted=True)
+                return
             for change in tree.changes:
-                await self._add_diff(change.path, change.before, change.after, change.note)
+                await self._add_diff(
+                    change.path,
+                    change.before,
+                    change.after,
+                    change.note,
+                    detail=change.detail,
+                    mark_outside=False,
+                )
             if not tree.changes:
                 self._add_heading("No changes since the last commit", muted=True)
             if tree.more:
@@ -476,13 +485,22 @@ class ReviewScreen(ToadScreen[None]):
         self.navigator.add_option(Option(Content.styled(text, style), disabled=True))
 
     async def _add_diff(
-        self, path: str, before: str | None, after: str, note: str = ""
+        self,
+        path: str,
+        before: str | None,
+        after: str,
+        note: str = "",
+        *,
+        detail: str = "",
+        mark_outside: bool = True,
     ) -> None:
         from toad.widgets.diff_view import make_diff
 
         option_id = f"item-{self._count}"
         self._count += 1
         shown, outside = get_display_path(path, self.project_path)
+        # The whole repository is listed, which may be more than the project
+        outside = outside and mark_outside
         if note:
             await self.tool_container.mount(
                 Static(Content.assemble((visible(shown), "bold"), "\n", note), id=option_id)
@@ -502,6 +520,8 @@ class ReviewScreen(ToadScreen[None]):
             label = Content.assemble(
                 label, "\n", ("outside project", "bold $text-warning")
             )
+        if detail or note:
+            label = Content.assemble(label, "\n", (detail or note, "$text-muted"))
         self.navigator.add_option(Option(label, option_id))
         if self.navigator.highlighted is None:
             self.navigator.highlighted = self.navigator.option_count - 1
