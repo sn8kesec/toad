@@ -23,7 +23,7 @@ the last commit across the repository.
 From the root of a checkout of the fork, install it with Python 3.14.
 
 ```sh
-uv tool install --force --python 3.14 .
+uv tool install --force --reinstall --python 3.14 .
 toad --version
 ```
 
@@ -34,12 +34,10 @@ checkout.
 uv tool install --force --python 3.14 'batrachian-toad @ git+https://github.com/sn8kesec/toad.git@v0.6.20-fork.1'
 ```
 
-To return to upstream Toad, remove the fork tool and install upstream 0.6.20
-from PyPI. The final command should print `0.6.20`.
+To return to upstream Toad, reinstall version 0.6.20 from PyPI. The final command should print `0.6.20`.
 
 ```sh
-uv tool uninstall batrachian-toad
-uv tool install --python 3.14 --default-index https://pypi.org/simple 'batrachian-toad===0.6.20'
+uv --no-config tool install --force --reinstall --python 3.14 --index https://pypi.org/simple 'batrachian-toad===0.6.20'
 toad --version
 ```
 
@@ -49,11 +47,11 @@ toad --version
   keeps the draft. Submit it again when the turn ends.
 - A lost agent connection ends the active turn. Session reopening depends on
   the agent's ACP support. This preview has no message queue or reconnect flow.
-- The turn review uses diffs reported by completed ACP edit calls. Edits made
+- The turn review uses diffs reported by completed ACP tool calls. Edits made
   from a shell command can be absent from that view.
 - The working-tree review compares the working copy to the last commit. When
-  the working copy differs, the review shows it. Use Git to inspect the index
-  separately. The review lists up to 200 paths and omits text diffs for binary
+  the working copy differs, the review shows it. If the working copy matches
+  the last commit, the review can show a staged change and mark it as staged. The review lists up to 200 paths and omits text diffs for binary
   files or files that exceed the size limits.
 - Read groups, the session and launcher redesigns, and image attachments
   are outside this preview.
