@@ -77,6 +77,19 @@ def test_file_put_back_is_not_a_change():
     assert files(changes) == []
 
 
+def test_new_empty_file_is_a_change():
+    changes = changes_of(edit(1, "completed", ("a.py", None, "")))
+    assert files(changes) == [("a.py", None, "")]
+
+
+def test_parts_of_one_file_are_one_file():
+    changes = changes_of(
+        edit(1, "completed", ("a.py", "one", "two")),
+        edit(2, "completed", ("a.py", "three", "four")),
+    )
+    assert changes.file_count == 1
+
+
 def test_later_diff_of_a_call_replaces_its_first():
     changes = changes_of(edit(1, "completed"))
     assert files(changes) == []
@@ -149,6 +162,17 @@ def test_clear_forgets_the_changes(project):
         await pilot.press("enter")
         await pilot.press("enter")
         await wait_for(pilot, lambda: not conversation.query(ChangesRow))
+        await pilot.press("ctrl+t")
+        await wait_for(pilot, lambda: "No changes to review" in screen_text(pilot.app))
+
+    drive(make_app(project, mode=None), steps)
+
+
+def test_partial_clear_that_removes_the_row(project):
+    async def steps(pilot) -> None:
+        conversation, agent = await turn(pilot, edit(1, "completed", ("a.py", "", "x\n")))
+        row = conversation.query_one(ChangesRow)
+        await row.remove()
         await pilot.press("ctrl+t")
         await wait_for(pilot, lambda: "No changes to review" in screen_text(pilot.app))
 

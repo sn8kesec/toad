@@ -446,6 +446,10 @@ class ReviewScreen(ToadScreen[None]):
             option_id = f"item-{index}"
             shown, outside = get_display_path(path, self.project_path)
             diff_view = make_diff(shown, shown, before, after, id=option_id, outside=outside)
+            # The layout chosen while the diffs are added
+            layout = self.query_one("#diff-select", Select).value
+            diff_view.auto_split = layout == "auto"
+            diff_view.split = layout == "split"
             await diff_view.prepare()
             await self.tool_container.mount(diff_view)
             label = Content(visible(shown))

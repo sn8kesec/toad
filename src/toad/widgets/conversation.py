@@ -454,7 +454,6 @@ class Conversation(containers.Vertical):
         """What the edits of this turn changed"""
         self._last_changes: TurnChanges | None = None
         """What the edits of the last turn with edits changed"""
-        """What the edits of the last turn with edits changed"""
         self._has_turn_status = False
         """Is the turn status shown for this turn, in place of `_loading`?"""
         self._agent_response: AgentResponse | None = None
@@ -2386,7 +2385,11 @@ class Conversation(containers.Vertical):
 
     def action_review_changes(self) -> None:
         """Show the changes of the last turn with edits."""
-        if (changes := self._last_changes) is None:
+        changes = self._last_changes
+        # A row that was cleared away takes its changes with it
+        if changes is None or not any(
+            row.changes is changes for row in self.contents.query_children(ChangesRow)
+        ):
             self.flash("No changes to review yet")
             return
         self._open_review(changes)
@@ -2399,7 +2402,7 @@ class Conversation(containers.Vertical):
     def _open_review(self, changes: TurnChanges) -> None:
         from toad.screens.permissions import ReviewScreen
 
-        count = len(changes.files)
+        count = changes.file_count
         self.app.push_screen(
             ReviewScreen(
                 [(change.path, change.before, change.after) for change in changes.files],

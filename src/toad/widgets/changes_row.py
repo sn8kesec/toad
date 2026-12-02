@@ -39,7 +39,7 @@ class ChangesRow(Static):
 
     def __init__(self, changes: TurnChanges) -> None:
         self.changes = changes
-        count = len(changes.files)
+        count = changes.file_count
         text = Content(f"Changed {count} file{'' if count == 1 else 's'}")
         if (counts := changes.counts) is not None:
             text = Content.assemble(
@@ -60,4 +60,4 @@ class ChangesRow(Static):
         yield from ()
 
     def get_block_content(self, destination: str) -> str | None:
-        return "\n".join(change.path for change in self.changes.files)
+        return "\n".join(dict.fromkeys(change.path for change in self.changes.files))

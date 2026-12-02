@@ -63,8 +63,13 @@ class TurnChanges:
                 else:
                     last[path] = change = FileChange(path, before, after)
                     changes.append(change)
-        # A file that the turn put back as it was
-        return [change for change in changes if (change.before or "") != change.after]
+        # A file that the turn put back as it was. A new file has no text before.
+        return [change for change in changes if change.before != change.after]
+
+    @property
+    def file_count(self) -> int:
+        """Files that changed. Parts of one file may be changes of their own."""
+        return len({change.path for change in self.files})
 
     @property
     def counts(self) -> tuple[int, int] | None:
