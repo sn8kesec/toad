@@ -2384,14 +2384,13 @@ class Conversation(containers.Vertical):
         webbrowser.open(f"file:///{svg_path}")
 
     def action_review_changes(self) -> None:
-        """Show the changes of the last turn with edits."""
+        """Show the changes of the last turn with edits, and of the working tree."""
         changes = self._last_changes
         # A row that was cleared away takes its changes with it
         if changes is None or not any(
             row.changes is changes for row in self.contents.query_children(ChangesRow)
         ):
-            self.flash("No changes to review yet")
-            return
+            changes = TurnChanges()
         self._open_review(changes)
 
     @on(ChangesRow.Open)
@@ -2406,8 +2405,11 @@ class Conversation(containers.Vertical):
         self.app.push_screen(
             ReviewScreen(
                 [(change.path, change.before, change.after) for change in changes.files],
-                f"what the agent changed in {count} file{'' if count == 1 else 's'}",
+                f"what the agent changed in {count} file{'' if count == 1 else 's'}"
+                if count
+                else "the working tree",
                 project_path=Path(self.project_path),
+                working_tree=True,
             )
         )
 

@@ -97,6 +97,11 @@ def test_later_diff_of_a_call_replaces_its_first():
     assert files(changes) == [("a.py", "", "x\n")]
 
 
+def files_listed(screen) -> int:
+    """Files in the list of the review, which has headings as well."""
+    return sum(1 for option in screen.navigator.options if option.id)
+
+
 async def turn(pilot, *calls) -> tuple:
     conversation, agent = await with_agent(pilot)
     await type_text(pilot, "go")
@@ -163,7 +168,8 @@ def test_clear_forgets_the_changes(project):
         await pilot.press("enter")
         await wait_for(pilot, lambda: not conversation.query(ChangesRow))
         await pilot.press("ctrl+t")
-        await wait_for(pilot, lambda: "No changes to review" in screen_text(pilot.app))
+        await wait_for(pilot, lambda: isinstance(pilot.app.screen, ReviewScreen))
+        await wait_for(pilot, lambda: "No changes" in screen_text(pilot.app))
 
     drive(make_app(project, mode=None), steps)
 
@@ -174,7 +180,8 @@ def test_partial_clear_that_removes_the_row(project):
         row = conversation.query_one(ChangesRow)
         await row.remove()
         await pilot.press("ctrl+t")
-        await wait_for(pilot, lambda: "No changes to review" in screen_text(pilot.app))
+        await wait_for(pilot, lambda: isinstance(pilot.app.screen, ReviewScreen))
+        await wait_for(pilot, lambda: "No changes" in screen_text(pilot.app))
 
     drive(make_app(project, mode=None), steps)
 
@@ -184,7 +191,8 @@ def test_turn_with_no_edits_has_no_row(project):
         conversation, agent = await turn(pilot)
         assert not conversation.query(ChangesRow)
         await pilot.press("ctrl+t")
-        await wait_for(pilot, lambda: "No changes to review" in screen_text(pilot.app))
+        await wait_for(pilot, lambda: isinstance(pilot.app.screen, ReviewScreen))
+        await wait_for(pilot, lambda: "No changes" in screen_text(pilot.app))
 
     drive(make_app(project, mode=None), steps)
 
@@ -203,7 +211,7 @@ def test_review_opens_from_the_row_and_the_key(project):
                 await pilot.press("ctrl+t")
             await wait_for(pilot, lambda: isinstance(pilot.app.screen, ReviewScreen))
             screen = pilot.app.screen
-            await wait_for(pilot, lambda: screen.navigator.option_count == 2)
+            await wait_for(pilot, lambda: files_listed(screen) >= 2)
             text = screen_text(pilot.app)
             assert "src/a.py" in text and "two" in text
             await pilot.press("escape")
@@ -221,6 +229,6 @@ def test_review_command(project):
         await pilot.press("enter")
         await wait_for(pilot, lambda: isinstance(pilot.app.screen, ReviewScreen))
         screen = pilot.app.screen
-        await wait_for(pilot, lambda: screen.navigator.option_count == 1)
+        await wait_for(pilot, lambda: files_listed(screen) >= 1)
 
     drive(make_app(project, mode=None), steps)

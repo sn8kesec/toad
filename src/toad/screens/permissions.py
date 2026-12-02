@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 from typing import Any, Callable
 
@@ -398,6 +399,7 @@ class ReviewScreen(ToadScreen[None]):
         title: str,
         *,
         project_path: Path | None = None,
+        working_tree: bool = False,
     ) -> None:
         """
 
@@ -405,11 +407,15 @@ class ReviewScreen(ToadScreen[None]):
             diffs: The path, text before or `None` for a new file, and text after.
             title: Says what the changes are.
             project_path: Project directory, used to show relative paths.
+            working_tree: Also list the changes in the working tree of the git
+                repository of the project?
         """
         super().__init__()
         self.diffs = diffs
         self.review_title = title
         self.project_path = project_path
+        self.working_tree = working_tree
+        self._count = 0
 
     def compose(self) -> ComposeResult:
         with containers.Grid(classes="top"):
@@ -440,26 +446,85 @@ class ReviewScreen(ToadScreen[None]):
     @work
     async def _add_diffs(self) -> None:
         """Add the diffs one at a time, so the screen is used while they are made."""
+        from toad.working_tree import read_working_tree
+
+        if self.working_tree:
+            self._add_heading("This turn")
+        for path, before, after in self.diffs:
+            await self._add_diff(path, before, after)
+        if self.working_tree:
+            if not self.diffs:
+                self._add_heading("No changes", muted=True)
+            tree = None
+            if self.project_path is not None:
+                tree = await asyncio.to_thread(read_working_tree, self.project_path)
+            if tree is None:
+                self._add_heading("Working tree: not a git repository", muted=True)
+                return
+            # It has work from before the turn, too
+            self._add_heading("Working tree (whole repository)")
+            if tree.error:
+                self._add_heading(tree.error, muted=True)
+                return
+            for change in tree.changes:
+                await self._add_diff(
+                    change.path,
+                    change.before,
+                    change.after,
+                    change.note,
+                    detail=change.detail,
+                    mark_outside=False,
+                )
+            if not tree.changes:
+                self._add_heading("No changes since the last commit", muted=True)
+            if tree.more:
+                self._add_heading(f"{tree.more} more files", muted=True)
+
+    def _add_heading(self, text: str, muted: bool = False) -> None:
+        style = "$text-muted" if muted else "bold $text-secondary"
+        self.navigator.add_option(Option(Content.styled(text, style), disabled=True))
+
+    async def _add_diff(
+        self,
+        path: str,
+        before: str | None,
+        after: str,
+        note: str = "",
+        *,
+        detail: str = "",
+        mark_outside: bool = True,
+    ) -> None:
         from toad.widgets.diff_view import make_diff
 
-        for index, (path, before, after) in enumerate(self.diffs):
-            option_id = f"item-{index}"
-            shown, outside = get_display_path(path, self.project_path)
-            diff_view = make_diff(shown, shown, before, after, id=option_id, outside=outside)
+        option_id = f"item-{self._count}"
+        self._count += 1
+        shown, outside = get_display_path(path, self.project_path)
+        # The whole repository is listed, which may be more than the project
+        outside = outside and mark_outside
+        if note:
+            await self.tool_container.mount(
+                Static(Content.assemble((visible(shown), "bold"), "\n", note), id=option_id)
+            )
+        else:
+            diff_view = make_diff(
+                shown, shown, before, after, id=option_id, outside=outside
+            )
             # The layout chosen while the diffs are added
             layout = self.query_one("#diff-select", Select).value
             diff_view.auto_split = layout == "auto"
             diff_view.split = layout == "split"
             await diff_view.prepare()
             await self.tool_container.mount(diff_view)
-            label = Content(visible(shown))
-            if outside:
-                label = Content.assemble(
-                    label, "\n", ("outside project", "bold $text-warning")
-                )
-            self.navigator.add_option(Option(label, option_id))
-            if index == 0:
-                self.navigator.highlighted = 0
+        label = Content(visible(shown))
+        if outside:
+            label = Content.assemble(
+                label, "\n", ("outside project", "bold $text-warning")
+            )
+        if detail or note:
+            label = Content.assemble(label, "\n", (detail or note, "$text-muted"))
+        self.navigator.add_option(Option(label, option_id))
+        if self.navigator.highlighted is None:
+            self.navigator.highlighted = self.navigator.option_count - 1
 
     @on(OptionList.OptionHighlighted)
     def on_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:

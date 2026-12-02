@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Show the running tool and the time of the turn in a line above the prompt; quotes remain a setting
 - Name a session by the title from the agent, unless it was renamed
 - Show the agent's model and effort, and change any option of the agent with ctrl+o
+- The review of changes also lists the working tree of a git repository, against its last commit
 - At the end of a turn with edits, a row says how many files changed; ctrl+t, a click or /toad:review shows the diffs
 - A finished thought is one line, which a click or space expands
 - Messages, thoughts, tool calls and notes have one left edge, and the rail is only beside the selected block
