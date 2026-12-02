@@ -107,6 +107,38 @@ def test_what_a_commit_would_record(repo, tmp_path):
     assert found["new-link"] == (None, str(outside), "")
 
 
+def test_conflict_is_against_this_side(repo):
+    (repo / "c.py").write_text("base\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "base")
+    git(repo, "checkout", "-q", "-b", "other")
+    (repo / "c.py").write_text("theirs\n")
+    git(repo, "commit", "-q", "-am", "theirs")
+    git(repo, "checkout", "-q", "-")
+    (repo / "c.py").write_text("ours\n")
+    git(repo, "commit", "-q", "-am", "ours")
+    subprocess.run(["git", "-C", str(repo), "merge", "-q", "other"], capture_output=True)
+    tree = read_working_tree(repo)
+    (change,) = tree.changes
+    assert change.before == "ours\n" and change.detail == "conflict"
+    assert "theirs" in change.after
+
+
+def test_file_through_a_folder_that_links_outside(repo, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "a.py").write_text("secret\n")
+    (repo / "dir").mkdir()
+    (repo / "dir" / "a.py").write_text("a\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "one")
+    (repo / "dir" / "a.py").unlink()
+    (repo / "dir").rmdir()
+    (repo / "dir").symlink_to(outside)
+    found = changes(repo)
+    assert all("secret" not in str(value) for value in found.values())
+
+
 def test_failure_of_git_is_not_a_missing_repository(repo, monkeypatch):
     from toad import working_tree
 
