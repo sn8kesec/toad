@@ -117,7 +117,12 @@ def test_conflict_is_against_this_side(repo):
     git(repo, "checkout", "-q", "-")
     (repo / "c.py").write_text("ours\n")
     git(repo, "commit", "-q", "-am", "ours")
-    subprocess.run(["git", "-C", str(repo), "merge", "-q", "other"], capture_output=True)
+    # The merge stops at the conflict, with an exit code that is not 0
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+        + ["merge", "-q", "other"],
+        capture_output=True,
+    )
     tree = read_working_tree(repo)
     (change,) = tree.changes
     assert change.before == "ours\n" and change.detail == "conflict"
