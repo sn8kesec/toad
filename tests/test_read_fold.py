@@ -54,6 +54,21 @@ def rows(pilot) -> list[str]:
     ]
 
 
+def test_fold_has_the_left_edge_of_a_tool_call(project):
+    async def steps(pilot) -> None:
+        conversation = pilot.app.screen.conversation
+        await post(pilot, read(1, kind="edit"), read(2), read(3), read(4))
+        call, fold = conversation.contents.displayed_children
+
+        def column(widget) -> int:
+            line = lines(widget)[0]
+            return widget.region.x + len(line) - len(line.lstrip())
+
+        assert column(fold) == column(call)
+
+    drive(make_app(project, mode=None), steps)
+
+
 def test_two_reads_are_not_folded(project):
     async def steps(pilot) -> None:
         await post(pilot, read(1), read(2))

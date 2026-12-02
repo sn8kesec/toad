@@ -33,6 +33,8 @@ class ReadFold(Static):
     ReadFold {
         height: 1;
         margin: 0 1 0 1;
+        # Where the text of a tool call starts
+        padding: 0 0 0 1;
         color: $ui-muted;
         text-wrap: nowrap;
         pointer: pointer;
