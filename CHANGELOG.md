@@ -7,6 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.6.20+fork.1
+
+This is the first preview build of the sn8kesec Toad fork. The proposed
+GitHub prerelease tag is `v0.6.20-fork.1`. Python treats `0.6.20+fork.1` as a
+local build of `0.6.20`. Run `toad --version` to see the installed version.
+
+The approval prompt keeps your draft in focus. The transcript keeps your place
+when you scroll up. Use Ctrl+O for the agent's options and Ctrl+T to review
+changes. The review shows edits reported by the agent this turn and changes against
+the last commit across the repository.
+
+### Install or return to upstream
+
+From the root of a checkout of the fork, install it with Python 3.14.
+
+```sh
+uv tool install --force --reinstall --python 3.14 .
+toad --version
+```
+
+Once the tag is available on GitHub, you can install the preview without a
+checkout.
+
+```sh
+uv tool install --force --python 3.14 'batrachian-toad @ git+https://github.com/sn8kesec/toad.git@v0.6.20-fork.1'
+```
+
+To return to upstream Toad, reinstall version 0.6.20 from PyPI. The final command should print `0.6.20`.
+
+```sh
+uv --no-config tool install --force --reinstall --python 3.14 --index https://pypi.org/simple 'batrachian-toad===0.6.20'
+toad --version
+```
+
+### Known limits
+
+- Toad sends one prompt at a time. If you press Enter during a turn, Toad
+  keeps the draft. Submit it again when the turn ends.
+- A lost agent connection ends the active turn. Session reopening depends on
+  the agent's ACP support. This preview has no message queue or reconnect flow.
+- The turn review uses diffs reported by completed ACP tool calls. Edits made
+  from a shell command can be absent from that view.
+- The working-tree review compares the working copy to the last commit. When
+  the working copy differs, the review shows it. If the working copy matches
+  the last commit, the review can show a staged change and mark it as staged. The review lists up to 200 paths and omits text diffs for binary
+  files or files that exceed the size limits.
+- Read groups, the session and launcher redesigns, and image attachments
+  are outside this preview.
+
 ### Changed
 
 - Style tweak for compact prompt
